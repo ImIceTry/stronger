@@ -90,9 +90,16 @@ function openAddExerciseSearch() {
   addExerciseBox.classList.add("searching");
   fitAddSearch();
   pushNavLayer(closeAddExerciseSearchViaNav);
-  // A tap outside the box closes the search; the tap itself still goes through.
+  // A tap outside the box closes the search and nothing else, like tapping a
+  // sheet's backdrop. It must not go through (2026-11-29, michelb3ck's review
+  // of #17): closing fires an async history.back(), and if the same tap then
+  // opened a layer (the ⋯ menu, a dialog), the late popstate closed that new
+  // layer straight away. Same race as the ⋯ menu rows in app-exercise-menu.js.
   addSearchOutsideTap = (e) => {
-    if (!addExerciseBox.contains(e.target)) closeAddExerciseSearch();
+    if (addExerciseBox.contains(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeAddExerciseSearch();
   };
   document.addEventListener("click", addSearchOutsideTap, true);
   window.addEventListener("resize", fitAddSearch); // the keyboard opening or closing

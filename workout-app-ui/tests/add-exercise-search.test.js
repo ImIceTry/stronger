@@ -54,7 +54,16 @@ function load() {
     function renderActiveScreen() { endAddExerciseSearch(); }
   `, ctx);
   vm.runInContext(src, ctx);
-  ctx.tapOutside = () => docListeners.slice().forEach((fn) => fn({ target: "outside" }));
+  // A tap: capture listeners first, then (unless one stopped it) the tapped
+  // element's own handler. Returns the event so tests can see what happened.
+  ctx.tap = (target, handler) => {
+    const ev = { target, stopped: false, prevented: false,
+      stopPropagation() { this.stopped = true; }, preventDefault() { this.prevented = true; } };
+    docListeners.slice().forEach((fn) => fn(ev));
+    if (!ev.stopped && handler) handler();
+    return ev;
+  };
+  ctx.tapOutside = () => ctx.tap("outside");
   ctx.box = () => els["add-exercise-box"];
   return ctx;
 }
@@ -94,6 +103,53 @@ function load() {
   assert.strictEqual(vm.runInContext("navLayers.length", c), 0);
   assert.strictEqual(c.backs, 1);
   assert.ok(c.box().classList.contains("hidden"));
+}
+
+// a tap inside the box is left alone
+{
+  const c = load();
+  vm.runInContext("openAddExerciseSearch();", c);
+  const ev = c.tap("inside");
+  assert.ok(!ev.stopped && !ev.prevented);
+  assert.strictEqual(vm.runInContext("navLayers.length", c), 1, "still open");
+}
+
+// michelb3ck's repro on #17: with the search open, tap ⋯ on an exercise card.
+// Real history is async: the search's history.back() only lands as a popstate
+// after the tap has finished. The tap must close just the search; the ⋯ panel
+// must not open and then be swept away by that late popstate.
+{
+  const c = load();
+  vm.runInContext(`
+    // ids + a pending popstate, like app-nav.js and the browser
+    var counter = 0, historyIds = [0], pending = 0;
+    pushNavLayer = function (onClose) { navLayers.push({ id: ++counter, onClose }); historyIds.push(counter); };
+    history.back = function () { backs++; pending++; };
+    function deliverPopstate() {
+      while (pending > 0) {
+        pending--; historyIds.pop();
+        var target = historyIds[historyIds.length - 1];
+        handlingPopstate = true;
+        try { while (navLayers.length && navLayers[navLayers.length - 1].id > target) navLayers.pop().onClose(); }
+        finally { handlingPopstate = false; }
+      }
+    }
+    var panelOpen = false;
+    function closeSidePanel() { panelOpen = false; }
+    function openSidePanel() { panelOpen = true; pushNavLayer(closeSidePanel); }
+    openAddExerciseSearch();
+  `, c);
+  const ev = c.tap("outside", () => vm.runInContext("openSidePanel()", c));
+  vm.runInContext("deliverPopstate()", c);
+  assert.ok(ev.stopped && ev.prevented, "the outside tap is swallowed");
+  assert.ok(c.box().classList.contains("hidden"), "search closed");
+  assert.strictEqual(vm.runInContext("navLayers.length", c), 0, "no layer left behind");
+  assert.strictEqual(vm.runInContext("historyIds.length", c), 1, "history back where it started");
+  // the next tap on ⋯ (search now closed) opens the panel and it stays open
+  c.tap("outside", () => vm.runInContext("openSidePanel()", c));
+  vm.runInContext("deliverPopstate()", c);
+  assert.ok(vm.runInContext("panelOpen", c), "panel stays open");
+  assert.strictEqual(vm.runInContext("navLayers.length", c), 1);
 }
 
 // closing when it isn't open does nothing to the history
