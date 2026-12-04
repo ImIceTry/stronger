@@ -75,7 +75,7 @@ function showAnomalyHint(exerciseName, set, baseline) {
 // records.flag_session_prs already computes exactly this (is_pr_1rm/
 // is_pr_weight/is_pr_volume) for the History tab's own trophy pills, but
 // only when that tab is later opened -- nothing surfaces it live at the
-// moment it actually happens. computePriorBestForLane is a client-side
+// moment it actually happens. prPriorBests (app-pr-scores.js) is a client-side
 // replica of that same function's running-best algorithm (same skip rules --
 // no failure/warmup, no weight/reps means no comparison -- and the same
 // separate bilateral/unilateral lanes, so a live celebration here can never
@@ -89,12 +89,17 @@ function showAnomalyHint(exerciseName, set, baseline) {
 // "best reps ever at this exact weight" needs the same full history this
 // cache already holds, so it reuses it rather than fetching twice.
 let exerciseHistoryForPrCache = {};
+// Per exercise, next to the sessions above (2026-12-04): its "weight is
+// assistance" setting and today's bodyweight, so a new set is scored the same
+// way records.py scores it (app-pr-scores.js).
+let exerciseHistoryMetaForPr = {};
 
 async function fetchExerciseHistoryForPr(exerciseName) {
   if (exerciseName in exerciseHistoryForPrCache) return exerciseHistoryForPrCache[exerciseName];
   try {
     const data = await apiGet(`/api/exercises/${encodeURIComponent(exerciseName)}/history`);
     exerciseHistoryForPrCache[exerciseName] = data.sessions;
+    exerciseHistoryMetaForPr[exerciseName] = { assist: !!data.weight_is_assist, bodyweightNow: data.bodyweight_kg_now ?? null };
     return data.sessions;
   } catch (err) {
     exerciseHistoryForPrCache[exerciseName] = [];
@@ -102,32 +107,15 @@ async function fetchExerciseHistoryForPr(exerciseName) {
   }
 }
 
-function computePriorBestForLane(sessions, unilateral) {
-  let best1rm = 0;
-  let bestWeight = 0;
-  let bestVolume = 0;
-  sessions.slice().reverse().forEach((session) => { // oldest-first, matching flag_session_prs' own walk order
-    session.sets.forEach((s) => {
-      if (s.weight_kg == null || s.reps == null || s.set_type === "failure" || s.set_type === "warmup" || s.set_type === "assisted") return;
-      if (!!s.unilateral !== unilateral) return; // separate lanes, never mixed -- same reasoning as flag_session_prs
-      // Effective weight (raw * weight_ratio), matching records.py's own
-      // flag_session_prs -- a live PR toast can never disagree with what
-      // the History tab's trophy pills show later for the same set only
-      // if both compute the same effective number (2026-09-17).
-      const weight = s.weight_kg * (s.weight_ratio ?? 1);
-      const e1rm = Math.round(weight * (1 + s.reps / 30) * 10) / 10;
-      const volume = weight * s.reps;
-      if (e1rm > best1rm) best1rm = e1rm;
-      if (weight > bestWeight) bestWeight = weight;
-      if (volume > bestVolume) bestVolume = volume;
-    });
-  });
-  return { best1rm, bestWeight, bestVolume };
+function prMetaFor(exerciseName) {
+  return exerciseHistoryMetaForPr[exerciseName] || { assist: false, bodyweightNow: null };
 }
+
+const PR_HIT_LABELS = { "1rm": "1RM", weight: "Weight", volume: "Vol.", reps: "Reps" };
 
 async function checkForPr(exerciseName, set) {
   if (!featureEnabled("prToast")) return;
-  if (set.weight_kg == null || set.reps == null || set.set_type === "failure" || set.set_type === "warmup" || set.set_type === "assisted") return;
+  if (!prCountsAsSet(set)) return;
   // Earlier sets of this same workout are prior bests too (2026-09-30), the
   // way flag_session_prs' oldest-first walk treats them -- without this,
   // repeating a PR weight on the next set toasted a second "New PR" that the
@@ -137,14 +125,13 @@ async function checkForPr(exerciseName, set) {
     ? activeWorkout.sets.filter((s) => s.exercise_name === exerciseName && s !== set)
     : [];
   const sessions = await fetchExerciseHistoryForPr(exerciseName);
-  const prior = computePriorBestForLane([{ sets: earlierThisWorkout }, ...sessions], !!set.unilateral);
-  const weight = set.weight_kg * (set.weight_ratio ?? 1);
-  const e1rm = Math.round(weight * (1 + set.reps / 30) * 10) / 10;
-  const volume = weight * set.reps;
-  const hits = [];
-  if (e1rm > prior.best1rm) hits.push("1RM");
-  if (weight > prior.bestWeight) hits.push("Weight");
-  if (volume > prior.bestVolume) hits.push("Vol.");
+  const meta = prMetaFor(exerciseName);
+  const sc = prSetScores(set, meta.assist, meta.bodyweightNow);
+  if (!sc) return;
+  const lanes = prPriorBests([{ sets: earlierThisWorkout, bodyweight_kg: meta.bodyweightNow }, ...sessions], meta.assist);
+  const hit = prBeats(sc, lanes[`${!!set.unilateral}|${sc.kind}`] || {});
+  // Same order as the History tab's pills.
+  const hits = ["1rm", "weight", "volume", "reps"].filter((k) => hit[k]).map((k) => PR_HIT_LABELS[k]);
   if (hits.length) showPrToast(exerciseName, hits);
 }
 

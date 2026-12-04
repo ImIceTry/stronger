@@ -308,7 +308,8 @@ async function loadExerciseHistoryTab(name) {
             if (s.is_pr_1rm) pills.push("1RM");
             if (s.is_pr_weight) pills.push("Weight");
             if (s.is_pr_volume) pills.push("Vol.");
-            if (!s.is_pr_1rm && !s.is_pr_weight && !s.is_pr_volume && s.is_pr) pills.push("PR");
+            if (s.is_pr_reps) pills.push("Reps");
+            if (!s.is_pr_1rm && !s.is_pr_weight && !s.is_pr_volume && !s.is_pr_reps && s.is_pr) pills.push("PR");
             const pillsHtml = pills.length
               ? `<div class="pr-pills">${pills.map((p) => `<span class="pr-pill">&#127942; ${p}</span>`).join("")}</div>`
               : "";
@@ -346,7 +347,12 @@ async function loadExerciseHistoryTab(name) {
 // for the same exercise. est_1rm uses the exact same Epley formula/
 // rounding as records.estimated_1rm (weight * (1 + reps/30), 1 decimal) so
 // the two never drift apart even though this copy runs client-side.
-function computeExerciseSessionSeries(sessions) {
+// weightIsAssist (2026-12-04, the exercise's "weight is assistance" setting):
+// maxWeight becomes the LEAST assistance of the session, and 1RM/volume use
+// bodyweight - assistance (session.bodyweight_kg), left at 0 without one --
+// the same scores records.py uses (app-pr-scores.js). maxReps is the most
+// reps of a bodyweight set (no weight), 0 when there is none.
+function computeExerciseSessionSeries(sessions, weightIsAssist = false) {
   // exercise_history returns sessions newest-first; charts read left-to-
   // right as time moving forward, so reverse once here rather than at
   // every call site that wants chronological order.
@@ -358,10 +364,24 @@ function computeExerciseSessionSeries(sessions) {
         (s) => s.set_type !== "warmup" && s.set_type !== "failure" && s.set_type !== "assisted" && s.weight_kg != null && s.reps != null && s.reps > 0
       );
       if (!realSets.length) return null;
+      if (weightIsAssist) {
+        let best1rm = 0;
+        let leastAssist = null;
+        let volume = 0;
+        realSets.forEach((s) => {
+          const sc = prSetScores(s, true, session.bodyweight_kg);
+          if (leastAssist == null || -sc.weight < leastAssist) leastAssist = -sc.weight;
+          if ((sc["1rm"] || 0) > best1rm) best1rm = sc["1rm"];
+          volume += sc.volume || 0;
+        });
+        return { date: session.started_at, best1rm, maxWeight: leastAssist, volume: Math.round(volume), maxReps: 0 };
+      }
       let best1rm = 0;
       let maxWeight = 0;
       let volume = 0;
+      let maxReps = 0;
       realSets.forEach((s) => {
+        if (!s.weight_kg && s.reps > maxReps) maxReps = s.reps;
         // Effective weight (raw * weight_ratio), same as records.py's own
         // _compute_records -- a variant with a saved ratio (2026-09-17,
         // sets.weight_ratio) has to plot true comparable resistance here
@@ -373,7 +393,7 @@ function computeExerciseSessionSeries(sessions) {
         if (weight > maxWeight) maxWeight = weight;
         volume += weight * s.reps;
       });
-      return { date: session.started_at, best1rm, maxWeight, volume: Math.round(volume) };
+      return { date: session.started_at, best1rm, maxWeight, volume: Math.round(volume), maxReps };
     })
     .filter(Boolean); // sessions that were entirely warmup/failure have nothing real to plot
 }
@@ -429,12 +449,20 @@ async function loadExerciseChartsTab(name) {
       apiGet(`/api/exercises/${encodeURIComponent(name)}/records`),
       apiGet(`/api/exercises/${encodeURIComponent(name)}/history`),
     ]);
-    const fullSeries = computeExerciseSessionSeries(historyData.sessions);
+    const assist = !!recordsData.weight_is_assist;
+    const fullSeries = computeExerciseSessionSeries(historyData.sessions, assist);
     const metrics = [
       { key: "best1rm", title: "Est. 1RM over time", unit: "kg", value: recordsData.estimated_1rm.value },
-      { key: "maxWeight", title: "Max weight over time", unit: "kg", value: recordsData.max_weight.value },
+      { key: "maxWeight", title: assist ? "Least assistance over time" : "Max weight over time", unit: "kg", value: recordsData.max_weight.value },
       { key: "volume", title: "Volume per session", unit: "kg", value: recordsData.max_volume.value },
     ];
+    if (recordsData.max_reps && recordsData.max_reps.value != null) {
+      metrics.push({ key: "maxReps", title: "Most reps (bodyweight) over time", unit: "reps", value: recordsData.max_reps.value });
+    }
+    // Sessions without a value for a chart don't plot a 0: reps only where a
+    // bodyweight set was done, assist 1RM/volume only where a bodyweight is known.
+    const seriesFor = (key, series) =>
+      key === "maxReps" || (assist && key !== "maxWeight") ? series.filter((p) => p[key] > 0) : series;
     const unilateralNote = recordsData.unilateral
       ? `<div class="chart-stub-note">These records are from unilateral (one-sided) sets -- no bilateral history exists for this exercise to prefer instead.</div>`
       : "";
@@ -445,7 +473,7 @@ async function loadExerciseChartsTab(name) {
           <button class="icon-btn chart-range-btn" title="Time range">&#8943;</button>
         </div>
         <div class="chart-card-value">${m.value ?? "-"} ${m.unit}</div>
-        <div class="chart-body">${renderTrendChartSvg(fullSeries, m.key, m.unit)}</div>
+        <div class="chart-body">${renderTrendChartSvg(seriesFor(m.key, fullSeries), m.key, m.unit)}</div>
       </div>`).join("");
 
     panel.querySelectorAll("[data-chart-key]").forEach((card) => {
@@ -463,7 +491,7 @@ async function loadExerciseChartsTab(name) {
           btn.addEventListener("click", () => {
             const rangeKey = btn.dataset.range;
             card.dataset.chartRange = rangeKey;
-            const filtered = filterSeriesByRange(fullSeries, CHART_TIME_RANGES[rangeKey]);
+            const filtered = seriesFor(key, filterSeriesByRange(fullSeries, CHART_TIME_RANGES[rangeKey]));
             card.querySelector(".chart-body").innerHTML = renderTrendChartSvg(filtered, key, metric.unit);
             closeDockedPanel();
           });
@@ -480,16 +508,25 @@ async function loadExerciseRecordsTab(name) {
   panel.innerHTML = skeletonHtml(2);
   try {
     const r = await apiGet(`/api/exercises/${encodeURIComponent(name)}/records`);
+    const assist = !!r.weight_is_assist;
     const repRows = r.by_rep_count
-      .map((row) => `<div class="reps-table-row"><span>${row.reps}</span><span>${row.weight_kg}kg (est. ${row.estimated_1rm ?? "-"}kg)</span><span>${escapeHtml(row.date)}</span></div>`)
+      .map((row) => `<div class="reps-table-row"><span>${row.reps}</span><span>${row.weight_kg}kg${assist ? " assist" : ""}${assist && row.estimated_1rm == null ? "" : ` (est. ${row.estimated_1rm ?? "-"}kg)`}</span><span>${escapeHtml(row.date)}</span></div>`)
       .join("");
+    const maxReps = r.max_reps && r.max_reps.value != null
+      ? `<div class="records-row"><span class="label">Most reps (bodyweight)</span><span class="value">${r.max_reps.value}</span></div>`
+      : "";
+    const assistNote = assist && r.estimated_1rm.value == null
+      ? `<div class="meta">Assisted: less weight is better. Log a bodyweight to also see 1RM and volume.</div>`
+      : assist ? `<div class="meta">Assisted: less weight is better.</div>` : "";
     panel.innerHTML = `
       <div class="detail ed-info-card">
         <div class="section-label">Personal Records</div>
         ${r.unilateral ? `<div class="meta">One-sided (unilateral) track -- no bilateral history exists for this exercise.</div>` : ""}
+        ${assistNote}
         <div class="records-row"><span class="label">Estimated 1RM</span><span class="value">${r.estimated_1rm.value ?? "-"} kg</span></div>
-        <div class="records-row"><span class="label">Max weight</span><span class="value">${r.max_weight.value ?? "-"} kg</span></div>
+        <div class="records-row"><span class="label">${assist ? "Least assistance" : "Max weight"}</span><span class="value">${r.max_weight.value ?? "-"} kg</span></div>
         <div class="records-row"><span class="label">Max volume (single set)</span><span class="value">${r.max_volume.value ?? "-"} kg</span></div>
+        ${maxReps}
         <button id="view-records-history-btn" class="btn-primary btn-caps records-history-btn">View Records History</button>
         <div class="reps-table-header"><span>Reps</span><span>Best Performance</span><span>Date</span></div>
         ${repRows || "<div class='meta'>Not enough data yet.</div>"}
@@ -583,6 +620,11 @@ async function openEditExerciseDetailsModal(name) {
     <select id="ex-details-unit-type" class="exercise-note-input">
       ${unitTypes.map(([v, label]) => `<option value="${v}" ${v === current.unit_type ? "selected" : ""}>${label}</option>`).join("")}
     </select>
+    <label class="modal-checkbox-row">
+      <input type="checkbox" id="ex-details-assist"${current.weight_is_assist ? " checked" : ""}>
+      <span>Weight is assistance (less is better)</span>
+    </label>
+    <p class="modal-hint">For an assisted machine (pull-up, dip): records count less help as progress.</p>
     <textarea id="ex-details-instructions" class="exercise-note-input" rows="5" placeholder="Instructions, one step per line">${escapeHtml(current.raw_instructions || "")}</textarea>
     <div class="modal-actions">
       <button id="ex-details-save" class="btn-primary">Save</button>
@@ -595,6 +637,7 @@ async function openEditExerciseDetailsModal(name) {
       primary_muscles: modalContent.querySelector("#ex-details-muscles").value.trim(),
       unit_type: modalContent.querySelector("#ex-details-unit-type").value,
       instructions: modalContent.querySelector("#ex-details-instructions").value.trim(),
+      weight_is_assist: modalContent.querySelector("#ex-details-assist").checked,
     };
     try {
       await apiPut(`/api/exercises/${encodeURIComponent(name)}/details`, payload);
@@ -604,6 +647,8 @@ async function openEditExerciseDetailsModal(name) {
       // (weight/reps vs time fields), not just this read-only display.
       delete unitTypeCache[name];
       allExercisesCache = null;
+      delete exerciseHistoryForPrCache[name]; // PR scoring reads the assist setting from there
+      delete exerciseHistoryMetaForPr[name];
     } catch (err) {
       alert("Couldn't save (offline?). Nothing was changed.");
       return;
