@@ -179,9 +179,12 @@ button.confirm-btn:active {
 
 /* Home screen template grid -- Strong shows a 2-column card grid, not a
    single-column list, for "repeat a past workout." */
+/* minmax(0, ...) lets a column shrink below its longest word; plain 1fr
+   kept a long German name ("Unterkörperkraft") from wrapping and pushed the
+   right card past the screen edge on a 393px iPhone (2026-12-04). */
 .template-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 12px;
 }
 
@@ -213,7 +216,7 @@ button.confirm-btn:active {
 /* List view (2026-09-10) -- single column, same cards, just not side by
    side; toggled from the Templates header's "···" menu, persisted so it
    survives a reload. */
-.template-grid.list-mode { grid-template-columns: 1fr; }
+.template-grid.list-mode { grid-template-columns: minmax(0, 1fr); }
 
 .template-card-header {
   display: flex;
@@ -222,7 +225,7 @@ button.confirm-btn:active {
   gap: 4px;
 }
 
-.template-card-header .title { font-weight: 700; }
+.template-card-header .title { font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
 
 /* .icon-btn's 44px tap target (Phase 5.7) is centered on the glyph, which
    pushes the visible dots ~12px further in than the card's own 12px padding
