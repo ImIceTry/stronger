@@ -261,25 +261,24 @@ function sessionVolume(sets) {
 }
 
 function countSessionPrs(sets) {
-  const baselines = {}; // "exercise|unilateral" -> [bestWeight, best1rm]
+  // Same rule as records.workout_pr_counts (2026-12-04, app-pr-scores.js): a
+  // set counts when it beats its lane's weight, est. 1RM or (bodyweight sets)
+  // rep record; assist exercises score less help as better.
+  const baselines = {}; // "exercise|unilateral|kind" -> running best
   let count = 0;
   for (const s of sets) {
-    if (s.weight_kg == null || s.reps == null || ["failure", "warmup", "assisted"].includes(s.set_type)) continue;
+    if (!prCountsAsSet(s)) continue;
     const history = exerciseHistoryForPrCache[s.exercise_name];
     if (history === undefined) return null; // never loaded -- a count would be a guess
-    const key = `${s.exercise_name}|${!!s.unilateral}`;
-    if (!baselines[key]) {
-      const prior = computePriorBestForLane(history, !!s.unilateral);
-      baselines[key] = [prior.bestWeight, prior.best1rm];
-    }
-    const base = baselines[key];
-    const weight = s.weight_kg * (s.weight_ratio ?? 1);
-    const e1rm = Math.round(weight * (1 + s.reps / 30) * 10) / 10;
-    if (weight > base[0] || e1rm > base[1]) {
-      count += 1;
-      base[0] = Math.max(base[0], weight);
-      base[1] = Math.max(base[1], e1rm);
-    }
+    const meta = prMetaFor(s.exercise_name);
+    const sc = prSetScores(s, meta.assist, meta.bodyweightNow);
+    if (!sc) continue;
+    const lane = `${!!s.unilateral}|${sc.kind}`;
+    const key = `${s.exercise_name}|${lane}`;
+    if (!baselines[key]) baselines[key] = { ...(prPriorBests(history, meta.assist)[lane] || {}) };
+    const hit = prBeats(sc, baselines[key]);
+    if (hit.weight || hit["1rm"] || hit.reps) count += 1;
+    prFold(sc, baselines[key]);
   }
   return count;
 }

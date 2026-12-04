@@ -229,6 +229,11 @@ _MIGRATIONS = [
     # Google Calendar event id for this workout (gcal_sync.py). NULL = not
     # synced yet.
     ("workouts", "calendar_event_id", "TEXT"),
+    # 1 = the weight logged for this exercise is help, not load (an assisted
+    # pull-up/dip machine's counterweight): less is better, so records.py
+    # scores it the other way round. Off for every existing exercise; each
+    # person switches it on per exercise in the exercise editor.
+    ("exercises", "weight_is_assist", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 
@@ -635,7 +640,7 @@ def exercise_about(conn, exercise_name):
     library by name (see import_exercise_library.py's own note on this),
     so this is the common case, not an edge case."""
     row = conn.execute(
-        "SELECT category, equipment, primary_muscles, instructions, unit_type FROM exercises WHERE name = ?",
+        "SELECT category, equipment, primary_muscles, instructions, unit_type, weight_is_assist FROM exercises WHERE name = ?",
         (exercise_name.strip(),),
     ).fetchone()
     if row is None:
@@ -661,6 +666,7 @@ def exercise_about(conn, exercise_name):
         "secondary_muscles": secondary,
         "instructions": instructions,
         "unit_type": row["unit_type"],
+        "weight_is_assist": bool(row["weight_is_assist"]),
         # Raw, unparsed forms alongside the display-ready lists above --
         # 2026-09-17, Function Expansion Plan item 1.3's editor needs the
         # exact stored encoding ("name" primary, "name:0.5" secondary; one
@@ -672,7 +678,8 @@ def exercise_about(conn, exercise_name):
     }
 
 
-def set_exercise_details(conn, exercise_name, category, equipment, raw_primary_muscles, unit_type, raw_instructions):
+def set_exercise_details(conn, exercise_name, category, equipment, raw_primary_muscles, unit_type, raw_instructions,
+                         weight_is_assist=None):
     """Writes exactly the fields exercise_about's editor surfaces, in the
     same raw encoding it reads them in -- category/equipment/unit_type
     verbatim, primary_muscles and instructions as their real stored strings
@@ -684,6 +691,8 @@ def set_exercise_details(conn, exercise_name, category, equipment, raw_primary_m
            WHERE id = ?""",
         (category or None, equipment or None, raw_primary_muscles or None, unit_type, raw_instructions or None, exercise_id),
     )
+    if weight_is_assist is not None:  # None = leave as is (an older client that doesn't send it)
+        conn.execute("UPDATE exercises SET weight_is_assist = ? WHERE id = ?", (1 if weight_is_assist else 0, exercise_id))
     conn.commit()
 
 
@@ -823,6 +832,7 @@ def exercise_context(conn, exercise_name):
         "last_by_handle": by_handle["by_handle"],
         "last_by_machine_handle": by_handle["by_machine_handle"],
         "unit_type": row["unit_type"] if row else None,
+        "weight_is_assist": get_exercise_weight_is_assist(conn, exercise_name),
         "sticky_note": get_sticky_note(conn, exercise_name),
         "default_unilateral": get_exercise_default_unilateral(conn, exercise_name),
         "default_rest_sec": get_exercise_default_rest(conn, exercise_name),
@@ -830,6 +840,11 @@ def exercise_context(conn, exercise_name):
         "variant_ratios": get_all_variant_ratios(conn, exercise_name),
         "machine_settings": get_machine_settings(conn, exercise_name),
     }
+
+
+def get_exercise_weight_is_assist(conn, exercise_name):
+    row = conn.execute("SELECT weight_is_assist FROM exercises WHERE name = ?", (exercise_name.strip(),)).fetchone()
+    return bool(row and row["weight_is_assist"])
 
 
 def exercise_history(conn, exercise_name):
