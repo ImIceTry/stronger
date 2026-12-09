@@ -140,6 +140,31 @@ def main():
         status, body = request("GET", f"/api/workouts/{workout_id}")
         check(body["name"] == "Push (edited)" and len(body["sets"]) == 1, "edit actually replaced the sets")
 
+        print("edit moves a workout in time: start, duration, set times; old clients change nothing")
+        status, w = request("POST", "/api/workouts/sync", {"name": "Moved", "started_at": "2026-03-10 18:00:00",
+            "finished_at": "2026-03-10 19:00:00", "duration_sec": 3600,
+            "sets": [{"exercise_name": "Move Test Row", "set_order": 1, "weight_kg": 40, "reps": 8, "logged_at": "2026-03-10 18:10:00"}]})
+        mid = w["id"]
+        old_style = {"name": "Moved", "started_at": "2026-03-10 18:00:00",
+                     "sets": [{"exercise_name": "Move Test Row", "set_order": 1, "weight_kg": 42, "reps": 8}]}
+        status, _ = request("PUT", f"/api/workouts/{mid}", old_style)
+        status, body = request("GET", f"/api/workouts/{mid}")
+        check((body["started_at"], body["finished_at"], body["duration_sec"]) == ("2026-03-10 18:00:00", "2026-03-10 19:00:00", 3600),
+              f"an edit without new time fields keeps start, end and duration, got {body['started_at']} {body['finished_at']} {body['duration_sec']}")
+        status, _ = request("PUT", f"/api/workouts/{mid}", {**old_style, "started_at": "2026-03-08 17:30:00", "duration_sec": 4500})
+        check(status == 200, f"moved to two days earlier with 75 min, got {status}")
+        status, body = request("GET", f"/api/workouts/{mid}")
+        check((body["started_at"], body["finished_at"], body["duration_sec"]) == ("2026-03-08 17:30:00", "2026-03-08 18:45:00", 4500),
+              f"start, end and duration stored, got {body['started_at']} {body['finished_at']} {body['duration_sec']}")
+        status, last = request("GET", "/api/exercises/Move%20Test%20Row/last")
+        check(last["date"] == "2026-03-08 17:30:00", "PREVIOUS follows the new date")
+        status, body = request("PUT", f"/api/workouts/{mid}", {**old_style, "started_at": "2026-01-01 08:00:00"})
+        check(status == 400 and "already starts" in body["error"], f"a start another workout has is refused, got {status} {body}")
+        status, body = request("PUT", f"/api/workouts/{mid}", {**old_style, "started_at": "2026-03-08 17:30:00", "duration_sec": -5})
+        check(status == 400, f"a negative duration is refused, got {status}")
+        status, body = request("GET", "/api/workouts?from=2026-03-08%2000:00:00&to=2026-03-08%2023:59:59")
+        check([x["name"] for x in body["workouts"]] == ["Moved"], "the list finds it on its new day")
+
         print("validation rejects bad input")
         status, body = request("POST", "/api/workouts/sync", {
             "name": "Bad", "started_at": "2026-01-01 09:00:00",

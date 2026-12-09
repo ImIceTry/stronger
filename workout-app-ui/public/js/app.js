@@ -304,6 +304,7 @@ function startEditingWorkout(workout) {
     // not blank -- workout.workout_notes comes straight from
     // get_workout_detail's own response.
     workoutNotes: workout.workout_notes || "",
+    durationSec: workout.duration_sec ?? null,
   };
   resetPerWorkoutState();
   persistActiveWorkout();

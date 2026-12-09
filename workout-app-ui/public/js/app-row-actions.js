@@ -219,6 +219,7 @@ function startElapsedTimer() {
   if (editingWorkoutId != null) {
     label.textContent = `Editing`;
     subLabel.textContent = `Editing`;
+    if (typeof renderEditWorkoutTimeLine === "function") renderEditWorkoutTimeLine(subLabel);
     return; // a past workout's duration doesn't tick -- nothing to count up
   }
   const started = new Date(activeWorkout.started_at.replace(" ", "T"));

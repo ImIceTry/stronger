@@ -448,6 +448,7 @@ async function finishOrSaveWorkout() {
       workout_notes: activeWorkout.workoutNotes || "",
       sets: applyExerciseNotesToSets(activeWorkout.sets, activeWorkout.exerciseNotes),
     };
+    if (activeWorkout.durationEdited) payload.duration_sec = activeWorkout.durationSec;
     const workoutId = editingWorkoutId;
     // Don't clear activeWorkout/editingWorkoutId (or navigate away) until the
     // save actually succeeds -- doing it unconditionally beforehand meant a
