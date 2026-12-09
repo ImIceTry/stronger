@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
@@ -423,6 +424,58 @@ def main():
         check(len(body["exercises"]) == 3, "a refused edit leaves the template as it was")
         status, body = request("PUT", "/api/templates/999999/exercises", {"name": "X", "exercise_names": ["Edit Test Curl"]})
         check(status == 404, f"unknown template -> 404, got {status}")
+
+        print("renaming an exercise, and merging it into another")
+        def log(day, name, weight):
+            st, _ = request("POST", "/api/workouts/sync", {"name": "Rename Test", "started_at": f"2026-02-{day:02d} 18:00:00",
+                                                           "sets": [{"exercise_name": name, "set_order": 1, "weight_kg": weight, "reps": 8}]})
+            check(st == 200, f"logged {name} on day {day}")
+        q = urllib.parse.quote
+        log(1, "Rear Delt Fyl", 20)
+        status, body = request("POST", f"/api/exercises/{q('Rear Delt Fyl')}/rename", {"new_name": "Rear Delt Fly"})
+        check(status == 200 and body == {"name": "Rear Delt Fly", "merged": False}, f"a free name renames, got {status} {body}")
+        status, body = request("GET", f"/api/exercises/{q('Rear Delt Fly')}/history")
+        check(status == 200 and len(body["sessions"]) == 1, "the history moved with the name")
+        status, _ = request("GET", f"/api/exercises/{q('Rear Delt Fyl')}/about")
+        check(status == 404, "the old name is gone")
+
+        log(2, "rename test press", 40)
+        log(3, "Rename Test Press", 45)
+        request("PUT", f"/api/exercises/{q('rename test press')}/sticky-note", {"note": "old note"})
+        request("PUT", f"/api/exercises/{q('rename test press')}/details", {"primary_muscles": "chest", "unit_type": "weight_reps"})
+        request("PUT", f"/api/exercises/{q('rename test press')}/default-rest", {"default_rest_sec": 120})
+        request("PUT", f"/api/exercises/{q('Rename Test Press')}/default-rest", {"default_rest_sec": 90})
+        status, tpl = request("POST", "/api/templates/scratch", {"name": "Rename Tpl", "exercise_names": ["rename test press"]})
+        status, body = request("POST", f"/api/exercises/{q('rename test press')}/rename", {"new_name": "Rename Test Press"})
+        check(status == 409 and body.get("exists"), f"a taken name without merge is refused, got {status} {body}")
+        status, body = request("GET", f"/api/exercises/{q('rename test press')}/history")
+        check(status == 200 and len(body["sessions"]) == 1, "and nothing moved")
+        status, body = request("POST", f"/api/exercises/{q('rename test press')}/rename", {"new_name": "Rename Test Press", "merge": True})
+        check(status == 200 and body["merged"] is True, f"merge, got {status} {body}")
+        status, body = request("GET", f"/api/exercises/{q('Rename Test Press')}/history")
+        check(sorted(s["sets"][0]["weight_kg"] for s in body["sessions"]) == [40, 45], f"both sessions under the target, got {body}")
+        status, ctx = request("GET", f"/api/exercises/{q('Rename Test Press')}/context")
+        check(ctx["sticky_note"] == "old note", f"the old sticky note moved over (target had none), got {ctx['sticky_note']}")
+        check(ctx["default_rest_sec"] == 90, f"the target's own rest default wins, got {ctx['default_rest_sec']}")
+        status, about = request("GET", f"/api/exercises/{q('Rename Test Press')}/about")
+        check(about["primary_muscles"] == ["chest"], f"an empty field is filled from the old exercise, got {about}")
+        status, body = request("GET", f"/api/templates/{tpl['id']}/exercises")
+        check(body["exercises"] == ["Rename Test Press"], f"templates point at the target, got {body}")
+        status, _ = request("GET", f"/api/exercises/{q('rename test press')}/about")
+        check(status == 404, "the merged exercise is gone")
+        st, _ = request("POST", "/api/workouts/sync", {"name": "Both", "started_at": "2026-02-05 18:00:00", "sets": [
+            {"exercise_name": "Merge Row A", "set_order": 1, "weight_kg": 30, "reps": 8, "logged_at": "2026-02-05 18:01:00"},
+            {"exercise_name": "Merge Row B", "set_order": 1, "weight_kg": 32, "reps": 8, "logged_at": "2026-02-05 18:05:00"}]})
+        status, tpl2 = request("POST", "/api/templates/scratch", {"name": "Both Tpl", "exercise_names": ["Merge Row A", "Merge Row B", "Rename Test Press"]})
+        request("POST", f"/api/exercises/{q('Merge Row B')}/rename", {"new_name": "Merge Row A", "merge": True})
+        status, body = request("GET", f"/api/exercises/{q('Merge Row A')}/last")
+        check([(s["set_order"], s["weight_kg"]) for s in body["sets"]] == [(1, 30), (2, 32)], f"a workout with both names is numbered again, got {body}")
+        status, body = request("GET", f"/api/templates/{tpl2['id']}/exercises")
+        check(body["exercises"] == ["Merge Row A", "Rename Test Press"], f"a template with both lists it once, got {body}")
+        status, body = request("POST", f"/api/exercises/{q('Nope Never')}/rename", {"new_name": "X"})
+        check(status == 404, f"unknown exercise -> 404, got {status}")
+        status, body = request("POST", f"/api/exercises/{q('Rename Test Press')}/rename", {"new_name": "  "})
+        check(status == 400, f"an empty name is refused, got {status}")
 
         print("\nAll checks passed.")
     finally:
