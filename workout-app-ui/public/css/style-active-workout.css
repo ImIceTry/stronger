@@ -1009,3 +1009,16 @@ button.col-set:disabled { cursor: default; }
   padding: 3px 8px;
   font-variant-numeric: tabular-nums;
 }
+
+/* editWorkoutTime: the date line under the name of a workout being edited */
+.edit-time-line {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}

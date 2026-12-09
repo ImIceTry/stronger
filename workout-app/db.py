@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import time
+from datetime import datetime, timedelta
 
 DB_PATH = os.environ.get("WORKOUT_DB_PATH", os.path.join(os.path.dirname(__file__), "data", "workout.db"))
 
@@ -301,6 +302,9 @@ def init_db():
         conn.close()
 
 
+_FMT = "%Y-%m-%d %H:%M:%S"
+
+
 def _now_iso():
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
@@ -366,22 +370,51 @@ def _insert_sets(conn, workout_id, started_at, sets):
         )
 
 
-def update_workout(conn, workout_id, name, sets, workout_notes=None):
+_KEEP = object()
+
+
+def update_workout(conn, workout_id, name, sets, workout_notes=None, started_at=None, duration_sec=_KEEP):
     """Replace an already-synced workout's sets wholesale -- simplest correct
     way to support editing without diffing old vs new sets. workout_notes
     defaults to None (leave whatever's already stored alone) rather than ""
     (blank it) -- callers that don't know about the field yet (there were
     none doing so until 2026-09-17, item 2.4) shouldn't silently wipe a real
-    note just by editing a workout's sets."""
-    workout = conn.execute("SELECT started_at FROM workouts WHERE id = ?", (workout_id,)).fetchone()
+    note just by editing a workout's sets.
+
+    started_at / duration_sec move the workout in time (switch editWorkoutTime
+    in the app). Every client already sends the unchanged started_at on edit,
+    and duration_sec only when it was changed, so an older client changes
+    nothing here. A new start shifts finished_at and every set's logged_at by
+    the same amount; a new duration sets finished_at = start + duration."""
+    workout = conn.execute("SELECT started_at, finished_at, duration_sec FROM workouts WHERE id = ?", (workout_id,)).fetchone()
     if workout is None:
         return False
+    new_start = started_at or workout["started_at"]
+    shift_sec = 0
+    if new_start != workout["started_at"]:
+        clash = conn.execute("SELECT id FROM workouts WHERE started_at = ? AND id != ?", (new_start, workout_id)).fetchone()
+        if clash:
+            # started_at is what a replayed upload is matched on (sync_workout)
+            raise ValueError(f"another workout already starts at {new_start}")
+        shift_sec = int((datetime.strptime(new_start, _FMT) - datetime.strptime(workout["started_at"], _FMT)).total_seconds())
+    duration = workout["duration_sec"] if duration_sec is _KEEP else duration_sec
+    if duration_sec is not _KEEP and duration is not None:
+        finished = (datetime.strptime(new_start, _FMT) + timedelta(seconds=duration)).strftime(_FMT)
+    elif workout["finished_at"] and shift_sec:
+        finished = (datetime.strptime(workout["finished_at"][:19], _FMT) + timedelta(seconds=shift_sec)).strftime(_FMT)
+    else:
+        finished = workout["finished_at"]
+    conn.execute("UPDATE workouts SET started_at = ?, finished_at = ?, duration_sec = ? WHERE id = ?",
+                 (new_start, finished, duration, workout_id))
     if workout_notes is not None:
         conn.execute("UPDATE workouts SET name = ?, workout_notes = ? WHERE id = ?", (name, workout_notes, workout_id))
     else:
         conn.execute("UPDATE workouts SET name = ? WHERE id = ?", (name, workout_id))
     conn.execute("DELETE FROM sets WHERE workout_id = ?", (workout_id,))
     _insert_sets(conn, workout_id, workout["started_at"], sets)
+    if shift_sec:
+        conn.execute("UPDATE sets SET logged_at = strftime('%Y-%m-%d %H:%M:%S', logged_at, ?) WHERE workout_id = ?",
+                     (f"{shift_sec:+d} seconds", workout_id))
     conn.commit()
     return True
 

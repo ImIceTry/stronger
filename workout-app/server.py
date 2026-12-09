@@ -583,7 +583,13 @@ class Handler(BaseHTTPRequestHandler):
             name = str(data.get("name") or "Workout").strip()
             workout_notes = data.get("workout_notes")
             workout_notes = str(workout_notes) if workout_notes is not None else None
-            ok = db.update_workout(conn, workout_id, name, data["sets"], workout_notes)
+            time_fields = {"started_at": data["started_at"]}
+            if "duration_sec" in data:
+                duration = data["duration_sec"]
+                if duration is not None and (not isinstance(duration, int) or isinstance(duration, bool) or not 0 <= duration <= 86400):
+                    raise ValueError("duration_sec must be whole seconds between 0 and 86400, or null")
+                time_fields["duration_sec"] = duration
+            ok = db.update_workout(conn, workout_id, name, data["sets"], workout_notes, **time_fields)
             if not ok:
                 self._json(404, {"error": "workout not found"})
                 return
