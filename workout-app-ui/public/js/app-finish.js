@@ -61,11 +61,11 @@ function completeOpenSet(exerciseName, index) {
   if (unitType === "time") {
     const duration = typed && typed.duration ? mmssBufferToSeconds(typed.duration)
       : (prevForIndex && prevForIndex.duration_sec != null ? prevForIndex.duration_sec : null);
-    logSet(exerciseName, index, { weight_kg: weight, duration_sec: duration });
+    logSet(exerciseName, index, { weight_kg: weight, duration_sec: duration }, { quiet: true });
   } else {
     const reps = typed && typed.reps ? parseInt(typed.reps, 10)
       : (prevForIndex && prevForIndex.reps != null ? prevForIndex.reps : null);
-    logSet(exerciseName, index, { weight_kg: weight, reps });
+    logSet(exerciseName, index, { weight_kg: weight, reps }, { quiet: true });
   }
 }
 

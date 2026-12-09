@@ -104,6 +104,9 @@ const Queue = (() => {
             await remove(item.id);
             synced += 1;
           } catch (err) {
+            // A workout the server refused (4xx) stays queued but must not hold
+            // back the ones behind it; anything else (offline, 5xx) stops the run.
+            if (/-> 4\d\d$/.test(String(err && err.message))) continue;
             break;
           }
         }

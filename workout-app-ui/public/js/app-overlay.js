@@ -143,14 +143,18 @@ function stopManualTimer(natural) {
   let startY = 0;
   let startTime = 0;
   let dragging = false;
+  // A mouse sends pointermove without a button held; only a pressed pointer drags.
+  let pressed = false;
 
   bar.addEventListener("pointerdown", (e) => {
     startY = e.clientY;
     startTime = Date.now();
     dragging = false;
+    pressed = true;
     try { bar.setPointerCapture(e.pointerId); } catch (err) { /* already released, harmless */ }
   });
   bar.addEventListener("pointermove", (e) => {
+    if (!pressed) return;
     const dy = e.clientY - startY;
     if (!dragging) {
       if (dy < 8) return; // ignore small jitter and any upward movement
@@ -160,6 +164,7 @@ function stopManualTimer(natural) {
     overlay.style.transform = `translateY(${Math.max(0, dy)}px)`;
   });
   const finish = (e) => {
+    pressed = false;
     if (!dragging) return;
     dragging = false;
     overlay.classList.remove("dragging");
@@ -187,14 +192,18 @@ function stopManualTimer(natural) {
   let startY = 0;
   let startTime = 0;
   let dragging = false;
+  // A mouse sends pointermove without a button held; only a pressed pointer drags.
+  let pressed = false;
 
   bar.addEventListener("pointerdown", (e) => {
     startY = e.clientY;
     startTime = Date.now();
     dragging = false;
+    pressed = true;
     try { bar.setPointerCapture(e.pointerId); } catch (err) { /* already released, harmless */ }
   });
   bar.addEventListener("pointermove", (e) => {
+    if (!pressed) return;
     const dy = startY - e.clientY; // positive = dragged upward
     if (!dragging) {
       if (dy < 8) return; // ignore small jitter and any downward movement
@@ -211,6 +220,7 @@ function stopManualTimer(natural) {
     overlay.style.transform = `translateY(calc(100% - ${clamped}px))`;
   });
   const finish = (e) => {
+    pressed = false;
     if (!dragging) return;
     dragging = false;
     overlay.classList.remove("dragging");

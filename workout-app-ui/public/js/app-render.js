@@ -48,6 +48,8 @@ function formatSetValue(unitType, s) {
   if (unitType === "reps_only") {
     return s.reps != null ? `${s.reps} reps` : "-";
   }
+  // A set without weight (pull-up, leg raise) is just its reps, not "-kg × 10".
+  if (s.weight_kg == null && s.reps != null) return `${s.reps} reps`;
   return `${s.weight_kg ?? "-"}kg &times; ${s.reps ?? "-"}`;
 }
 

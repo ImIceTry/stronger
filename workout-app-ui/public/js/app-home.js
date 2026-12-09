@@ -555,7 +555,7 @@ async function openTemplatePreview(tpl) {
       order = data.exercises;
       countByName = new Map(order.map((name) => [name, null]));
       document.getElementById("template-preview-start").onclick = () => {
-        closeTemplatePreview();
+        handOverTemplatePreviewToWorkout();
         startWorkout(null, tpl.name, order, { tpl, isScratch: true });
       };
     } else {
@@ -567,7 +567,7 @@ async function openTemplatePreview(tpl) {
         countByName.set(s.exercise_name, (countByName.get(s.exercise_name) || 0) + 1);
       });
       document.getElementById("template-preview-start").onclick = () => {
-        closeTemplatePreview();
+        handOverTemplatePreviewToWorkout();
         startWorkout(tpl.source_workout_id, tpl.name, undefined, { tpl, isScratch: false });
       };
     }
@@ -609,6 +609,16 @@ async function openTemplatePreview(tpl) {
   } catch (err) {
     listEl.innerHTML = "<div class='meta'>Can't load preview right now (offline?).</div>";
   }
+}
+
+// Start Workout from the preview: the workout overlay takes over the preview's
+// history entry. closeTemplatePreview() would fire history.back(), whose
+// popstate lands after showActiveWorkoutOverlay has pushed its own entry and
+// closes the overlay again, so the workout opened collapsed in the mini-bar.
+function handOverTemplatePreviewToWorkout() {
+  document.getElementById("template-preview-screen").classList.add("hidden");
+  const top = navLayers[navLayers.length - 1];
+  if (top && top.onClose === closeTemplatePreview) top.onClose = hideActiveWorkoutOverlay;
 }
 
 function closeTemplatePreview() {
