@@ -424,6 +424,29 @@ def main():
         status, body = request("PUT", "/api/templates/999999/exercises", {"name": "X", "exercise_names": ["Edit Test Curl"]})
         check(status == 404, f"unknown template -> 404, got {status}")
 
+        print("a workout whose template was deleted can itself be deleted")
+        status, w = request("POST", "/api/workouts/sync", {"name": "Delete Test", "started_at": "2026-01-03 10:00:00",
+                                                           "sets": [{"exercise_name": "Delete Test Row", "set_order": 1, "weight_kg": 40, "reps": 8}]})
+        status, tpl = request("POST", "/api/templates", {"name": "Delete Test", "source_workout_id": w["id"]})
+        status, body = request("DELETE", f"/api/workouts/{w['id']}")
+        check(status == 400 and "template" in body["error"], f"a live template still blocks it with a reason, got {status} {body}")
+        request("DELETE", f"/api/templates/{tpl['id']}")
+        status, body = request("DELETE", f"/api/workouts/{w['id']}")
+        check(status == 200, f"after deleting the template the workout goes, got {status} {body}")
+
+        print("`to` with a bare date includes that whole day")
+        request("POST", "/api/workouts/sync", {"name": "Range Test", "started_at": "2026-01-05 18:30:00",
+                                               "sets": [{"exercise_name": "Range Test Row", "set_order": 1, "weight_kg": 40, "reps": 8}]})
+        status, body = request("GET", "/api/workouts?from=2026-01-05&to=2026-01-05")
+        check([x["name"] for x in body["workouts"]] == ["Range Test"], f"the workout at 18:30 on the `to` day is listed, got {body}")
+
+        print("an impossible date is refused, and so can't break the muscle map")
+        status, body = request("POST", "/api/workouts/sync", {"name": "Bad Date", "started_at": "2026-13-45 99:99:99",
+                                                              "sets": [{"exercise_name": "Bad Date Row", "set_order": 1, "weight_kg": 40, "reps": 8}]})
+        check(status == 400, f"month 13 is refused, got {status} {body}")
+        status, body = request("GET", "/api/muscle-scores")
+        check(status == 200, f"muscle scores still load, got {status}")
+
         print("\nAll checks passed.")
     finally:
         proc.terminate()

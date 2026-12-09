@@ -3,6 +3,7 @@ specific message on the first problem found -- server.py's existing except
 Exception handler already turns that into a 400 with the message, so this
 just needs to be precise, not build its own response format."""
 import re
+from datetime import datetime
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
 
@@ -16,6 +17,12 @@ GRIPS = ("Overhand", "Underhand", "Neutral")
 def validate_date_string(value, field_name):
     if not isinstance(value, str) or not _DATE_RE.match(value):
         raise ValueError(f"{field_name} must be 'YYYY-MM-DD HH:MM:SS', got: {value!r}")
+    # The pattern alone let "2026-13-45 99:99:99" in, and one stored date that
+    # strptime can't read makes /api/muscle-scores fail with 500 for good.
+    try:
+        datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        raise ValueError(f"{field_name} is not a real date and time, got: {value!r}") from None
 
 
 def validate_set(s, index):

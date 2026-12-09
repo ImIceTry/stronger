@@ -877,6 +877,10 @@ def list_workouts(conn, date_from=None, date_to=None, limit=None):
         query += " AND w.started_at >= ?"
         params.append(date_from)
     if date_to:
+        # A bare date means the whole day: "2026-12-09" sorts before every
+        # "2026-12-09 hh:mm:ss", so `to` used to leave out its own day.
+        if len(date_to) == 10:
+            date_to += " 23:59:59"
         query += " AND w.started_at <= ?"
         params.append(date_to)
     query += " GROUP BY w.id ORDER BY w.started_at DESC"
@@ -933,6 +937,13 @@ def delete_workout(conn, workout_id):
             f"Can't delete -- template \"{blocking['name']}\" still uses this workout as its source. "
             "Delete or repoint that template first."
         )
+    # A deleted template keeps its row (soft delete) and with it the foreign key,
+    # which made this DELETE fail with a raw "FOREIGN KEY constraint failed".
+    # Nothing reads a deleted template's source, so let go of it.
+    conn.execute(
+        "UPDATE templates SET source_workout_id = NULL WHERE source_workout_id = ? AND deleted = 1",
+        (workout_id,),
+    )
     conn.execute("DELETE FROM sets WHERE workout_id = ?", (workout_id,))
     conn.execute("DELETE FROM workouts WHERE id = ?", (workout_id,))
     conn.commit()
