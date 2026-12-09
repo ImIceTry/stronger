@@ -132,6 +132,8 @@ async function refreshStoredAfterSave(payload, workoutId) {
 // visit to Statistics revokes the old one instead of leaking it.
 const grafanaSnapshotUrls = new WeakMap();
 async function loadGrafanaSnapshots() {
+  // No base set: the request went to <page>/workout-1.png and 404ed, eight times per visit.
+  if (!GRAFANA_SNAPSHOT_BASE) return;
   document.querySelectorAll("[data-snapshot]").forEach(async (img) => {
     const name = img.dataset.snapshot;
     let blob;
