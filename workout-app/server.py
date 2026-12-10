@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import csv_mirror
 import db
+import exercise_rename
 import gcal_sync
 import ics_feed
 import planner
@@ -44,6 +45,7 @@ RE_EXERCISE_MACHINE_SETTINGS = re.compile(r"^/api/exercises/([^/]+)/machine-sett
 RE_EXERCISE_ABOUT = re.compile(r"^/api/exercises/([^/]+)/about$")
 RE_EXERCISE_DETAILS = re.compile(r"^/api/exercises/([^/]+)/details$")
 RE_EXERCISE_CONTEXT = re.compile(r"^/api/exercises/([^/]+)/context$")
+RE_EXERCISE_RENAME = re.compile(r"^/api/exercises/([^/]+)/rename$")
 RE_TEMPLATE_DETAIL = re.compile(r"^/api/templates/(\d+)$")
 RE_TEMPLATE_ARCHIVE = re.compile(r"^/api/templates/(\d+)/archive$")
 RE_TEMPLATE_DUPLICATE = re.compile(r"^/api/templates/(\d+)/duplicate$")
@@ -352,6 +354,22 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 template = db.materialize_template(conn, name, source_workout_id)
                 self._json(200, template)
+                return
+
+            m = RE_EXERCISE_RENAME.match(path)
+            if m:
+                data = self._read_json_body()
+                try:
+                    result = exercise_rename.rename_exercise(
+                        conn, urllib.parse.unquote(m.group(1)), data.get("new_name"), bool(data.get("merge")))
+                except exercise_rename.NameTaken as exc:
+                    self._json(409, {"error": str(exc), "exists": True})
+                    return
+                if result is None:
+                    self._json(404, {"error": "exercise not found"})
+                    return
+                csv_mirror.write_full_export(db.all_workouts_with_sets(conn))
+                self._json(200, result)
                 return
 
             if path == "/api/templates/scratch":

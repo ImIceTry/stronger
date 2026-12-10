@@ -589,11 +589,13 @@ function openExerciseDetailMenu(name) {
   // every other "..." menu; icon reuses the same pencil shape
   // EXERCISE_MENU_ICONS.note already defines (app-exercise-menu.js) rather
   // than drawing a second, near-identical "edit" glyph.
-  openSidePanel(name, `<div class="side-panel-row" data-action="edit-details"><svg class="side-panel-row-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${EXERCISE_MENU_ICONS.note}</svg><span class="side-panel-row-label">Edit exercise details</span></div>`);
+  const renameRow = typeof exerciseRenameMenuRow === "function" ? exerciseRenameMenuRow() : "";
+  openSidePanel(name, `<div class="side-panel-row" data-action="edit-details"><svg class="side-panel-row-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${EXERCISE_MENU_ICONS.note}</svg><span class="side-panel-row-label">Edit exercise details</span></div>${renameRow}`);
   sidePanel.querySelector('[data-action="edit-details"]').addEventListener("click", () => {
     closeSidePanel();
     openEditExerciseDetailsModal(name);
   });
+  if (renameRow) wireExerciseRenameMenuRow(name);
 }
 
 async function openEditExerciseDetailsModal(name) {
