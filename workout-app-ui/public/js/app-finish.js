@@ -55,18 +55,23 @@ function completeOpenSet(exerciseName, index) {
   const typed = (pendingInputByExercise[exerciseName] || {})[index];
   const previousData = previousFor(exerciseName);
   const prevForIndex = previousForSetIndex(previousData, historicalIndexFor(exerciseName, index));
-  if (pendingInputByExercise[exerciseName]) delete pendingInputByExercise[exerciseName][index];
   const weight = typed && typed.weight ? parseFloat(typed.weight)
     : (prevForIndex && prevForIndex.weight_kg != null ? prevForIndex.weight_kg : null);
+  let fields;
   if (unitType === "time") {
     const duration = typed && typed.duration ? mmssBufferToSeconds(typed.duration)
       : (prevForIndex && prevForIndex.duration_sec != null ? prevForIndex.duration_sec : null);
-    logSet(exerciseName, index, { weight_kg: weight, duration_sec: duration }, { quiet: true });
+    fields = { weight_kg: weight, duration_sec: duration };
   } else {
     const reps = typed && typed.reps ? parseInt(typed.reps, 10)
       : (prevForIndex && prevForIndex.reps != null ? prevForIndex.reps : null);
-    logSet(exerciseName, index, { weight_kg: weight, reps }, { quiet: true });
+    fields = { weight_kg: weight, reps };
   }
+  // A set over the server's caps is not logged; its typed value stays in the
+  // row so it can be corrected. Returns whether the set was logged.
+  const logged = logSet(exerciseName, index, fields, { quiet: true });
+  if (logged && pendingInputByExercise[exerciseName]) delete pendingInputByExercise[exerciseName][index];
+  return logged;
 }
 
 // Finish-time dialog #1 (2026-09-14, ImIceTry's own ask; broadened 2026-09-16
@@ -375,7 +380,12 @@ async function finishOrSaveWorkout() {
       const policy = unfinishedSetsPolicy();
       const choice = policy === "ask" ? await askUnfinishedSetsChoice(unfinished.length) : policy;
       if (choice === "complete") {
-        unfinished.forEach((u) => completeOpenSet(u.exerciseName, u.index));
+        const refused = unfinished.filter((u) => !completeOpenSet(u.exerciseName, u.index));
+        if (refused.length > 0) {
+          // Finish stops here: saving now would drop these sets without a word.
+          alert(`${refused.length} set${refused.length === 1 ? " is" : "s are"} over what the server can save (${SET_WEIGHT_MAX_KG} kg, ${SET_REPS_MAX} reps) and ${refused.length === 1 ? "was" : "were"} not logged. Fix the number, then tap Finish again.`);
+          return;
+        }
       } else {
         unfinished.forEach((u) => {
           if (pendingInputByExercise[u.exerciseName]) delete pendingInputByExercise[u.exerciseName][u.index];

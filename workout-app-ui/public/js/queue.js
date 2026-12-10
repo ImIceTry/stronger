@@ -104,9 +104,13 @@ const Queue = (() => {
             await remove(item.id);
             synced += 1;
           } catch (err) {
-            // A workout the server refused (4xx) stays queued but must not hold
-            // back the ones behind it; anything else (offline, 5xx) stops the run.
-            if (/-> 4\d\d$/.test(String(err && err.message))) continue;
+            // A workout the server refused as invalid (400/422) stays queued but
+            // must not hold back the ones behind it. Anything else stops the run:
+            // offline, 5xx, and 401/403/408/429, which say nothing about the
+            // workout itself. The status is read from syncWorkout's
+            // "sync -> <status>" message (app-api.js); queue-flush.test.js
+            // fails if that wording changes.
+            if (/-> (400|422)$/.test(String(err && err.message))) continue;
             break;
           }
         }

@@ -1293,12 +1293,15 @@ function setOverServerLimits(fields) {
   return null;
 }
 
-// opts.quiet: no low-weight question and no PR toast. Finish's "Complete them"
-// uses it: a question opened there replaced the finish summary and stopped Finish.
+// opts.quiet: no low-weight question, no PR toast and no alert for a set over
+// the caps. Finish's "Complete them" uses it: a question opened there replaced
+// the finish summary and stopped Finish. Returns false when the set was not
+// logged (over the caps), true otherwise.
 function logSet(exerciseName, index, fields, opts = {}) {
   const overLimit = setOverServerLimits(fields);
   if (overLimit) {
-    alert(`${overLimit}, which the server can't save. Check the number and log the set again.`);
+    // opts.quiet callers (Finish's "Complete them") collect these and say it once
+    if (!opts.quiet) alert(`${overLimit}, which the server can't save. Check the number and log the set again.`);
     return false;
   }
   const setOrder = index + 1;
