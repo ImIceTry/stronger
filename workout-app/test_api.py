@@ -385,6 +385,31 @@ def main():
         status, ctx = request("GET", "/api/exercises/Never%20Logged/context")
         check(ctx["last"] is None and ctx["last_by_variant"] == {}, "unknown exercise -> no buckets")
 
+        print("records per machine: by_machine, machine_pr, pr_count_by_machine, muscle progress by_machine")
+        pm = "Per Machine Pulldown"
+        request("PUT", f"/api/exercises/{pm.replace(' ', '%20')}/details", {"primary_muscles": "per machine test lats", "unit_type": "weight_reps"})
+        pm_ids = []
+        for day, machine, weight in ((1, "Heavy stack", 80), (3, "Light stack", 25), (5, "Light stack", 27.5), (7, "Heavy stack", 82.5)):
+            st, b = request("POST", "/api/workouts/sync", {"name": "PM", "started_at": f"2025-06-{day:02d} 18:00:00",
+                "sets": [{"exercise_name": pm, "set_order": 1, "weight_kg": weight, "reps": 8, "variant": machine}]})
+            pm_ids.append(b["id"])
+        status, rec = request("GET", f"/api/exercises/{pm.replace(' ', '%20')}/records")
+        check(rec["max_weight"]["value"] == 82.5, "all-machines records stay as before")
+        bm = rec["by_machine"]
+        check(sorted(bm) == ["Heavy stack", "Light stack"] and bm["Light stack"]["max_weight"]["value"] == 27.5
+              and bm["Heavy stack"]["max_weight"]["value"] == 82.5 and bm["Light stack"]["last_used"] == "2025-06-05 18:00:00",
+              f"per machine: own best and last use, got {bm}")
+        status, hist = request("GET", f"/api/exercises/{pm.replace(' ', '%20')}/history")
+        flags = {x["started_at"][:10]: (x["sets"][0]["is_pr_weight"], x["sets"][0]["machine_pr"]["weight"]) for x in hist["sessions"]}
+        check(flags == {"2025-06-01": (True, True), "2025-06-03": (False, True), "2025-06-05": (False, True), "2025-06-07": (True, True)},
+              f"the light stack's first sessions are PRs on its own lane only, got {flags}")
+        status, body = request("GET", "/api/workouts?include_pr=1&from=2025-06-01&to=2025-06-08")
+        counts = {w["started_at"][:10]: (w["pr_count"], w["pr_count_by_machine"]) for w in body["workouts"]}
+        check(counts == {"2025-06-01": (1, 1), "2025-06-03": (0, 1), "2025-06-05": (0, 1), "2025-06-07": (1, 1)},
+              f"PR count per workout, both ways, got {counts}")
+        status, body = request("GET", "/api/muscle-scores")
+        check("by_machine" in body["muscles"]["per machine test lats"], "muscle scores carry a by_machine block")
+
         print("last session per handle (last_by_handle)")
         rope, vbar = {"handle": "Rope"}, {"handle": "V-bar"}
         pushdown = "Handle Test Pushdown (Cable)"

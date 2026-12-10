@@ -242,9 +242,10 @@ class Handler(BaseHTTPRequestHandler):
                 limit = int(limit_raw) if limit_raw else None
                 workouts = db.list_workouts(conn, date_from, date_to, limit)
                 if include_pr:  # only ever paired with a limit in practice -- expensive to compute unbounded over 246+ rows
-                    pr_counts = records.workout_pr_counts(conn, [w["id"] for w in workouts])
+                    pr_counts, pr_counts_m = records.workout_pr_counts_both(conn, [w["id"] for w in workouts])
                     for w in workouts:
                         w["pr_count"] = pr_counts[w["id"]]
+                        w["pr_count_by_machine"] = pr_counts_m[w["id"]]
                 if include_summary:  # same gating rationale -- the Phase 4.2 per-exercise "Best set" breakdown
                     for w in workouts:
                         w["exercises"] = records.exercise_summary_for_workout(conn, w["id"])

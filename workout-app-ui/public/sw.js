@@ -31,7 +31,7 @@ const SHELL_ASSETS = [
   "js/app-overlay.js", "js/app-settings.js", "js/app-profile.js",
   "js/app-history.js", "js/app-history-filter.js", "js/app-exercises.js", "js/app-home.js", "js/app-template-edit.js", "js/app-plan.js",
   "js/app-rest-timer.js", "js/app-finish.js", "js/app-share-finish.js", "js/app-version-link.js", "js/app-pr-scores.js", "js/app-pr-anomaly.js",
-  "js/app-add-exercise.js", "js/app-rpe-picker.js", "js/app-reorder.js",
+  "js/app-add-exercise.js", "js/app-records-per-machine.js", "js/app-rpe-picker.js", "js/app-reorder.js",
   "js/app-row-actions.js", "js/app-exercise-menu.js", "js/app-radial-menu.js", "js/app-graph-viewer.js", "js/app-statistics.js", "js/app-plates.js", "js/app-warmup-ramp.js",
   "js/app-set-manipulation.js", "js/app-render.js", "js/app-collapse-done.js", "js/app.js",
 ];

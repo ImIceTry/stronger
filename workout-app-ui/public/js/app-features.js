@@ -40,6 +40,7 @@ const FEATURE_REGISTRY = [
   { id: "machineSettings", group: "exercise", label: "Machine settings", desc: "Seat height, pad position and similar settings" },
   { id: "handleGrip", group: "exercise", label: "Cable handle / grip", desc: "Handle and grip chip on cable exercises" },
   { id: "historyFilter", group: "exercise", defaultOff: true, label: "History filters", desc: "Filter an exercise's history by machine or cable handle; opening it from a workout starts with the current ones selected", where: "An exercise's History tab, or tap its name in a workout." },
+  { id: "recordsPerMachine", group: "exercise", defaultOff: true, requires: "machineVariant", label: "Records per machine", desc: "Records, PR trophies, the PR count and the muscle map's progress keep each machine apart, like the previous column does. For machines whose numbers are on different scales", where: "An exercise's Records and Charts tabs (machine chips), History, the muscle map." },
   { id: "replaceExercise", group: "exercise", label: "Replace exercise", desc: "Swap an exercise for another one mid-workout", where: "The \u22ef menu on an exercise, then Replace exercise." },
   { id: "reorder", group: "exercise", label: "Reorder exercises", desc: "Long-press an exercise bar or use the workout menu", where: "Long-press an exercise name, or use the \u22ef menu next to the workout name." },
   { id: "exerciseLink", group: "exercise", label: "Exercise name opens details", desc: "Tapping the exercise name opens its history and charts" },

@@ -345,7 +345,7 @@ function renderRecentList(monthWorkouts) {
         : `<div class="footer">
              <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>${w.duration_sec ? formatWorkoutDurationLabel(w.duration_sec) : "-"}</span>
              <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 20l6-10 4 6 3-5 5 9z"/></svg>${Math.round(w.volume_kg || 0)} kg</span>
-             <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 21h8M12 17v4M6 4h12v3a6 6 0 0 1-12 0V4z"/><path d="M6 5H4a2 2 0 0 0 2 4M18 5h2a2 2 0 0 1-2 4"/></svg>${w.pr_count || 0} PRs</span>
+             <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 21h8M12 17v4M6 4h12v3a6 6 0 0 1-12 0V4z"/><path d="M6 5H4a2 2 0 0 0 2 4M18 5h2a2 2 0 0 1-2 4"/></svg>${typeof workoutPrCountShown === "function" ? workoutPrCountShown(w) : w.pr_count || 0} PRs</span>
            </div>`;
       const exerciseSummary = w.pending || !w.exercises || !w.exercises.length
         ? ""
@@ -547,7 +547,7 @@ async function showWorkoutDetail(workoutId, summary, onClose) {
   try {
     const w = await apiGet(`/api/workouts/${workoutId}`);
     const totalVolume = summary ? summary.volume_kg : w.sets.reduce((sum, s) => sum + (s.weight_kg || 0) * (s.reps || 0), 0);
-    const prCount = summary ? summary.pr_count || 0 : null;
+    const prCount = summary ? (typeof workoutPrCountShown === "function" ? workoutPrCountShown(summary) : summary.pr_count || 0) : null;
 
     const unitTypeByExercise = {};
     (w.exercise_summary || []).forEach((ex) => { unitTypeByExercise[ex.exercise_name] = ex.unit_type; });

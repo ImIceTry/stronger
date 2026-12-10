@@ -69,7 +69,7 @@ function prPriorBests(sessions, weightIsAssist) {
       if (!prCountsAsSet(s)) return;
       const sc = prSetScores(s, weightIsAssist, session.bodyweight_kg);
       if (!sc) return;
-      const key = `${!!s.unilateral}|${sc.kind}`;
+      const key = `${!!s.unilateral}|${sc.kind}${typeof prLaneMachineSuffix === "function" ? prLaneMachineSuffix(s) : ""}`;
       prFold(sc, lanes[key] || (lanes[key] = {}));
     });
   });
