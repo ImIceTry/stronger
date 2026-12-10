@@ -31,3 +31,44 @@ assert.strictEqual(baseline([set(100, { set_type: "warmup" }), set(100, { unilat
 assert.strictEqual(baseline([set(0), set(null)], []), null, "bodyweight history: no baseline");
 
 console.log("high-weight-hint: ok");
+
+// The wiring: checkForHighWeight with the app around it stubbed. It must ask
+// only with the switch on, compare with the selected machine's last session,
+// and count earlier sets of this workout only from the same machine.
+{
+  const asked = [];
+  const ctx2 = vm.createContext({ Math });
+  vm.runInContext(src, ctx2);
+  vm.runInContext(`
+    var switchOn = true;
+    function featureEnabled(id) { return id === "highWeightHint" ? switchOn : true; }
+    var lastSession = null;
+    function previousFor() { return lastSession; }
+    var activeWorkout = { sets: [] };
+  `, ctx2);
+  ctx2.showHighWeightHint = (name, set, baseline) => asked.push([name, set.weight_kg, baseline]);
+  const logAndCheck = (weight, variant = null) => vm.runInContext(`(() => {
+    const s = { exercise_name: "Curl", weight_kg: ${weight}, reps: 8, set_type: "normal", unilateral: false, variant: ${JSON.stringify(variant)} };
+    activeWorkout.sets.push(s);
+    return checkForHighWeight("Curl", s);
+  })()`, ctx2);
+
+  vm.runInContext(`lastSession = { sets: [{ weight_kg: 58, set_type: "normal" }, { weight_kg: 53, set_type: "normal" }] }`, ctx2);
+  assert.strictEqual(logAndCheck(80), true, "80 after a 58 session asks");
+  assert.deepStrictEqual(asked.pop(), ["Curl", 80, 58]);
+  assert.strictEqual(logAndCheck(82), false, "the kept 80 now counts as baseline");
+
+  vm.runInContext(`activeWorkout.sets = []`, ctx2);
+  assert.strictEqual(logAndCheck(80, "Other stack"), true, "an 80 kept on another machine ...");
+  asked.pop();
+  vm.runInContext(`activeWorkout.sets = activeWorkout.sets.filter((s) => s.variant === "Other stack")`, ctx2);
+  assert.strictEqual(logAndCheck(80), true, "... doesn't raise the baseline for this one");
+  asked.pop();
+
+  vm.runInContext(`activeWorkout.sets = []; switchOn = false`, ctx2);
+  assert.strictEqual(logAndCheck(80), false, "switch off: never asks");
+  vm.runInContext(`switchOn = true; lastSession = null`, ctx2);
+  assert.strictEqual(logAndCheck(80), false, "no last session on this machine: never asks");
+  assert.deepStrictEqual(asked, []);
+  console.log("high-weight-hint wiring: ok");
+}

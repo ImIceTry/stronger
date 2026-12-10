@@ -9,7 +9,8 @@
 const HIGH_WEIGHT_FACTOR = 1.3; // more than 30% above the baseline ...
 const HIGH_WEIGHT_MIN_JUMP_KG = 10; // ... and at least this many kg, so light cable weights don't trip it
 
-// Heaviest working (bilateral, not warm-up/assisted) weight among the given sets, or null.
+// Heaviest working weight among the given sets, or null. One-sided, warm-up,
+// assisted and (old) failure sets don't count, as in the low-weight check.
 function highWeightBaseline(previousSets, earlierSetsThisWorkout) {
   const weights = [...(previousSets || []), ...(earlierSetsThisWorkout || [])]
     .filter((s) => s && !s.unilateral && s.weight_kg != null && !["warmup", "failure", "assisted"].includes(s.set_type))
