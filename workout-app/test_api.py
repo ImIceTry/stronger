@@ -455,6 +455,30 @@ def main():
         check([(s["set_order"], s["weight_kg"]) for s in body["sets"]] == [(1, 30), (2, 32)], f"a workout with both names is numbered again, got {body}")
         status, body = request("GET", f"/api/templates/{tpl2['id']}/exercises")
         check(body["exercises"] == ["Merge Row A", "Rename Test Press"], f"a template with both lists it once, got {body}")
+        log(6, "Ratio Old", 30)
+        log(7, "Ratio Target", 32)
+        request("PUT", f"/api/exercises/{q('Ratio Old')}/variant-ratios", {"variant": "Stack A", "ratio": 0.5})
+        request("PUT", f"/api/exercises/{q('Ratio Old')}/variant-ratios", {"variant": "Only Old", "ratio": 2})
+        request("PUT", f"/api/exercises/{q('Ratio Target')}/variant-ratios", {"variant": "Stack A", "ratio": 0.25})
+        request("PUT", f"/api/exercises/{q('Ratio Old')}/machine-settings", {"variant": "Stack A", "settings": [["Seat", "3"]]})
+        request("PUT", f"/api/exercises/{q('Ratio Target')}/machine-settings", {"variant": "Stack A", "settings": [["Seat", "5"]]})
+        request("PUT", f"/api/exercises/{q('Ratio Old')}/machine-settings", {"variant": "Only Old", "settings": [["Pad", "2"]]})
+        request("POST", f"/api/exercises/{q('Ratio Old')}/rename", {"new_name": "Ratio Target", "merge": True})
+        status, ctx = request("GET", f"/api/exercises/{q('Ratio Target')}/context")
+        check(ctx["variant_ratios"] == {"Stack A": 0.25, "Only Old": 2}, f"machine ratios: the target's wins on a clash, the old-only one moves, got {ctx['variant_ratios']}")
+        check(ctx["machine_settings"] == {"Stack A": [["Seat", "5"]], "Only Old": [["Pad", "2"]]},
+              f"machine settings: same rule, got {ctx['machine_settings']}")
+
+        st, _ = request("POST", "/api/workouts/sync", {"name": "Many", "started_at": "2026-02-09 18:00:00", "sets": [
+            {"exercise_name": "Renumber A", "set_order": 1, "weight_kg": 30, "reps": 8, "logged_at": "2026-02-09 18:01:00"},
+            {"exercise_name": "Renumber A", "set_order": 2, "weight_kg": 31, "reps": 8, "logged_at": "2026-02-09 18:03:00"},
+            {"exercise_name": "Renumber B", "set_order": 1, "weight_kg": 40, "reps": 8, "logged_at": "2026-02-09 18:02:00"},
+            {"exercise_name": "Renumber A", "set_order": 3, "weight_kg": 32, "reps": 8, "logged_at": "2026-02-09 18:05:00"},
+            {"exercise_name": "Renumber B", "set_order": 2, "weight_kg": 41, "reps": 8, "logged_at": "2026-02-09 18:04:00"}]})
+        request("POST", f"/api/exercises/{q('Renumber B')}/rename", {"new_name": "Renumber A", "merge": True})
+        status, body = request("GET", f"/api/exercises/{q('Renumber A')}/last")
+        check([(s["set_order"], s["weight_kg"]) for s in body["sets"]] == [(1, 30), (2, 40), (3, 31), (4, 41), (5, 32)],
+              f"several sets each: numbered 1..5 in logged order, got {[(s['set_order'], s['weight_kg']) for s in body['sets']]}")
         status, body = request("POST", f"/api/exercises/{q('Nope Never')}/rename", {"new_name": "X"})
         check(status == 404, f"unknown exercise -> 404, got {status}")
         status, body = request("POST", f"/api/exercises/{q('Rename Test Press')}/rename", {"new_name": "  "})

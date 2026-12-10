@@ -3,9 +3,10 @@
 // renames; a taken one asks before merging the whole history into it (see
 // workout-app/exercise_rename.py for what moves and whose settings win).
 //
-// Online only, and refused while the exercise is in the running workout or a
-// finished workout still waits in the queue: those carry the old name and
-// would bring the old exercise back when they upload.
+// Online only, and refused while the exercise is in the running workout, a
+// finished workout still waits in the queue, or a setting change waits in the
+// outbox: those carry the old name and would bring the old exercise back when
+// they upload.
 
 function exerciseRenameMenuRow() {
   if (!featureEnabled("exerciseRename")) return "";
@@ -27,6 +28,12 @@ async function renameExerciseBlockedReason(name) {
   }
   const queued = await Queue.count().catch(() => 0);
   if (queued > 0) return "A finished workout is still waiting to upload. Try again once it has.";
+  // Setting changes saved for later (sticky note, rest default, machine
+  // ratios ...) carry the old name too, and the server creates a missing
+  // exercise when one arrives. Any waiting one blocks: the outbox can't say
+  // cheaply which exercise an entry is for, and it empties on the next signal.
+  const settings = typeof Outbox !== "undefined" ? await Outbox.pendingCount().catch(() => 0) : 0;
+  if (settings > 0) return "A settings change is still waiting to upload. Try again once it has.";
   return null;
 }
 
