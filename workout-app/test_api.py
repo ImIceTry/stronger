@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
@@ -446,6 +447,69 @@ def main():
         check(status == 400, f"month 13 is refused, got {status} {body}")
         status, body = request("GET", "/api/muscle-scores")
         check(status == 200, f"muscle scores still load, got {status}")
+
+        print("assisted exercises (less weight is better) and bodyweight sets (reps)")
+        def sync_one(name, day, ex, sets):
+            st, b = request("POST", "/api/workouts/sync", {
+                "name": name, "started_at": f"{day} 18:00:00", "finished_at": f"{day} 19:00:00", "duration_sec": 3600,
+                "sets": [{"exercise_name": ex, "set_order": i + 1, "weight_kg": w, "reps": r} for i, (w, r) in enumerate(sets)]})
+            check(st == 200, f"sync {name} {day}")
+            return b["id"]
+        chin = "Test Chin Up (Assisted)"
+        a1 = sync_one("Assist A", "2025-03-01", chin, [(30, 8), (25, 6)])
+        a2 = sync_one("Assist B", "2025-03-08", chin, [(20, 6)])
+        a3 = sync_one("Assist C", "2025-03-15", chin, [(25, 8)])
+        status, body = request("GET", f"/api/exercises/{urllib.parse.quote(chin)}/records")
+        check(body["max_weight"]["value"] == 30 and body["weight_is_assist"] is False,
+              f"before the switch the old rule holds (most weight is the record), got {body['max_weight']}")
+        status, body = request("PUT", f"/api/exercises/{urllib.parse.quote(chin)}/details",
+                               {"unit_type": "weight_reps", "weight_is_assist": "yes"})
+        check(status == 400, f"weight_is_assist must be a real true/false, got {status}")
+        status, body = request("PUT", f"/api/exercises/{urllib.parse.quote(chin)}/details",
+                               {"unit_type": "weight_reps", "weight_is_assist": True})
+        check(status == 200 and body["weight_is_assist"] is True, f"switch saved and shown in About, got {body}")
+        status, body = request("PUT", f"/api/exercises/{urllib.parse.quote(chin)}/details", {"unit_type": "weight_reps"})
+        check(body["weight_is_assist"] is True, "a client that doesn't send the field leaves the switch alone")
+        status, body = request("GET", f"/api/exercises/{urllib.parse.quote(chin)}/records")
+        check(body["max_weight"] == {"value": 20, "date": "2025-03-08 18:00:00"} and body["weight_is_assist"] is True,
+              f"the record is the LEAST assistance, got {body['max_weight']}")
+        check(body["estimated_1rm"]["value"] is None and body["max_volume"]["value"] is None,
+              "no bodyweight logged: 1RM and volume left out, not shown wrong")
+        check({r["reps"]: r["weight_kg"] for r in body["by_rep_count"]} == {6: 20, 8: 25},
+              f"per rep count the least assistance, got {body['by_rep_count']}")
+        status, body = request("GET", f"/api/exercises/{urllib.parse.quote(chin)}/history")
+        flags = {(s["weight_kg"], s["reps"]): s["is_pr_weight"] for sess in body["sessions"] for s in sess["sets"]}
+        check(flags == {(30, 8): True, (25, 6): True, (20, 6): True, (25, 8): False},
+              f"History trophies: less help is a weight PR, more help is not, got {flags}")
+        status, _ = request("POST", "/api/bodyweight", {"date": "2025-03-01", "weight_kg": 60})
+        status, body = request("GET", f"/api/exercises/{urllib.parse.quote(chin)}/records")
+        check(body["estimated_1rm"]["value"] == 48.0 and body["max_volume"]["value"] == 280,
+              f"with a bodyweight, 1RM and volume use bodyweight - assistance (40x6 -> 48.0; 35x8 -> 280), got {body['estimated_1rm']} {body['max_volume']}")
+        status, body = request("GET", f"/api/exercises/{urllib.parse.quote(chin)}/history")
+        check(all(sess.get("bodyweight_kg") == 60 for sess in body["sessions"]) and body["weight_is_assist"] is True,
+              "history hands the live PR toast the bodyweight and the switch")
+        status, body = request("GET", "/api/workouts?include_pr=1&include_summary=1")
+        byid = {w["id"]: w for w in body["workouts"]}
+        check((byid[a1]["pr_count"], byid[a2]["pr_count"], byid[a3]["pr_count"]) == (2, 1, 0),
+              f"History PR counts 2/1/0, got {(byid[a1]['pr_count'], byid[a2]['pr_count'], byid[a3]['pr_count'])}")
+        check(byid[a1]["exercises"][0]["best_set"]["weight_kg"] == 25,
+              f"a session's best set is the least assistance, got {byid[a1]['exercises'][0]['best_set']}")
+
+        knee = "Test Push Up (Knees)"
+        k1 = sync_one("Knee A", "2025-04-01", knee, [(0, 10), (0, 12)])
+        k2 = sync_one("Knee B", "2025-04-08", knee, [(0, 11)])
+        k3 = sync_one("Knee C", "2025-04-15", knee, [(0, 15)])
+        status, body = request("GET", f"/api/exercises/{urllib.parse.quote(knee)}/records")
+        check(body["max_reps"] == {"value": 15, "date": "2025-04-15 18:00:00"} and body["max_weight"]["value"] is None,
+              f"bodyweight sets: the record is the most reps, got {body['max_reps']} {body['max_weight']}")
+        status, body = request("GET", f"/api/exercises/{urllib.parse.quote(knee)}/history")
+        flags = {s["reps"]: s["is_pr_reps"] for sess in body["sessions"] for s in sess["sets"]}
+        check(flags == {10: True, 12: True, 11: False, 15: True}, f"bodyweight rep PRs, got {flags}")
+        status, body = request("GET", "/api/workouts?include_pr=1&include_summary=1")
+        byid = {w["id"]: w for w in body["workouts"]}
+        check((byid[k1]["pr_count"], byid[k2]["pr_count"], byid[k3]["pr_count"]) == (2, 0, 1),
+              f"bodyweight PR counts 2/0/1, got {(byid[k1]['pr_count'], byid[k2]['pr_count'], byid[k3]['pr_count'])}")
+        check(byid[k1]["exercises"][0]["best_set"]["reps"] == 12, "a bodyweight session's best set is the most reps")
 
         print("\nAll checks passed.")
     finally:

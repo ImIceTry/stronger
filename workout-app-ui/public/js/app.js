@@ -206,6 +206,7 @@ function resetPerWorkoutState() {
   variantRatioCache = {};
   machineSettingsCache = {};
   exerciseHistoryForPrCache = {};
+  exerciseHistoryMetaForPr = {};
   unitTypeCache = {};
   pendingRpeByExercise = {};
   seededRpeByExercise = {};

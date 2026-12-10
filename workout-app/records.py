@@ -2,6 +2,7 @@
 read from the sets already in the database, since this is small personal-scale
 data (a few thousand rows) and recomputing is cheap and never goes stale."""
 
+from bisect import bisect_right
 from datetime import datetime, timedelta
 
 
@@ -12,7 +13,78 @@ def estimated_1rm(weight_kg, reps):
     return round(weight_kg * (1 + reps / 30), 1)
 
 
-def _compute_records(sets):
+# What a set competes on (2026-12-04). One rule for every record and PR in
+# this file and its replica in app-pr-anomaly.js:
+# - "weighted": a set with real load -- weight, est. 1RM and volume, as always.
+# - "bodyweight": no weight (or 0) on a normal exercise, e.g. push-ups or a
+#   reps_only exercise -- only the rep count can be a record. Before this,
+#   such sets could never be a record at all (every score was weight-based).
+# - "assist": the exercise's weight is help (exercises.weight_is_assist), so
+#   LESS is better: the weight score is the negative assistance. Est. 1RM and
+#   volume use what is really lifted (bodyweight - assistance), and only when
+#   a bodyweight is logged on or before that day; otherwise they are left out
+#   rather than shown wrong.
+# Each kind is its own lane (never compared with the others), split by
+# laterality as before.
+PR_KEYS = ("weight", "1rm", "volume", "reps")
+
+
+def set_scores(weight_kg, weight_ratio, reps, weight_is_assist=False, bodyweight_kg=None):
+    """{"kind", "weight", "1rm", "volume", "reps"} (a score is None when it
+    doesn't apply), or None when the set can't be a record (no reps)."""
+    if reps is None or reps <= 0:
+        return None
+    eff = None if weight_kg is None else weight_kg * (weight_ratio or 1.0)
+    if weight_is_assist:
+        assist = eff or 0.0
+        load = bodyweight_kg - assist if bodyweight_kg else None
+        if load is not None and load <= 0:
+            load = None
+        return {"kind": "assist", "weight": -assist, "1rm": estimated_1rm(load, reps) if load else None,
+                "volume": round(load * reps, 1) if load else None, "reps": None}
+    if not eff:
+        return {"kind": "bodyweight", "weight": None, "1rm": None, "volume": None, "reps": reps}
+    return {"kind": "weighted", "weight": eff, "1rm": estimated_1rm(eff, reps), "volume": eff * reps, "reps": None}
+
+
+def beats(scores, best):
+    """{key: True/False} -- does this set beat the lane's running best? A key
+    with no score never does; a lane with no best yet is beaten by any score."""
+    return {k: scores[k] is not None and (best.get(k) is None or scores[k] > best[k]) for k in PR_KEYS}
+
+
+def fold(scores, best):
+    for k in PR_KEYS:
+        if scores[k] is not None and (best.get(k) is None or scores[k] > best[k]):
+            best[k] = scores[k]
+
+
+def bodyweight_lookup(conn):
+    """started_at -> the latest logged bodyweight on or before that day, or None."""
+    rows = conn.execute("SELECT logged_at, weight_kg FROM bodyweight_log ORDER BY logged_at").fetchall()
+    days = [r["logged_at"][:10] for r in rows]
+    values = [r["weight_kg"] for r in rows]
+
+    def at(started_at):
+        i = bisect_right(days, (started_at or "")[:10]) - 1
+        return values[i] if i >= 0 else None
+    return at
+
+
+def _assist_flags(conn, exercise_ids):
+    ids = list(exercise_ids)
+    if not ids:
+        return {}
+    rows = conn.execute(
+        f"SELECT id, weight_is_assist FROM exercises WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
+    return {r["id"]: bool(r["weight_is_assist"]) for r in rows}
+
+
+def _empty_record():
+    return {"value": None, "date": None}
+
+
+def _compute_records(sets, weight_is_assist=False, bw_at=None):
     """Shared by exercise_records' bilateral/unilateral lanes -- same math,
     just fed a pre-filtered set list. Every weight used here is the
     *effective* weight (weight_kg * weight_ratio, see sets.weight_ratio's
@@ -24,33 +96,35 @@ def _compute_records(sets):
     that's read from."""
     if not sets:
         return None
-    best_1rm = {"value": None, "date": None}
-    best_weight = {"value": None, "date": None}
-    best_volume = {"value": None, "date": None}
-    by_rep = {}  # reps -> {weight, date, est_1rm}
-
+    best = {k: _empty_record() for k in PR_KEYS}
+    by_rep = {}  # reps -> {weight_kg, date, estimated_1rm}; weight_kg is the assistance for an assist exercise
     for s in sets:
-        weight, reps, date = s["weight_kg"] * s["weight_ratio"], s["reps"], s["started_at"]
-        volume = weight * reps
-        e1rm = estimated_1rm(weight, reps)
-
-        if best_1rm["value"] is None or (e1rm or 0) > best_1rm["value"]:
-            best_1rm = {"value": e1rm, "date": date}
-        if best_weight["value"] is None or weight > best_weight["value"]:
-            best_weight = {"value": weight, "date": date}
-        if best_volume["value"] is None or volume > best_volume["value"]:
-            best_volume = {"value": round(volume, 1), "date": date}
-
-        if reps <= 10:
-            current = by_rep.get(reps)
-            if current is None or weight > current["weight_kg"]:
-                by_rep[reps] = {"weight_kg": weight, "date": date, "estimated_1rm": e1rm}
-
+        sc = set_scores(s["weight_kg"], s["weight_ratio"], s["reps"], weight_is_assist,
+                        bw_at(s["started_at"]) if (bw_at and weight_is_assist) else None)
+        if sc is None:
+            continue
+        date = s["started_at"]
+        for k in PR_KEYS:
+            if sc[k] is not None and (best[k]["value"] is None or sc[k] > best[k]["value"]):
+                best[k] = {"value": sc[k], "date": date}
+        if sc["kind"] != "bodyweight" and s["reps"] <= 10:
+            cur = by_rep.get(s["reps"])
+            if cur is None or sc["weight"] > cur["_score"]:
+                by_rep[s["reps"]] = {"_score": sc["weight"], "weight_kg": abs(sc["weight"]), "date": date,
+                                     "estimated_1rm": sc["1rm"]}
+    if all(best[k]["value"] is None for k in PR_KEYS):
+        return None
+    if best["weight"]["value"] is not None and weight_is_assist:
+        best["weight"]["value"] = abs(best["weight"]["value"])  # shown as the least assistance, a positive kg
+    if best["volume"]["value"] is not None:
+        best["volume"]["value"] = round(best["volume"]["value"], 1)
     return {
-        "estimated_1rm": best_1rm,
-        "max_weight": best_weight,
-        "max_volume": best_volume,
-        "by_rep_count": [{"reps": r, **by_rep[r]} for r in sorted(by_rep.keys())],
+        "estimated_1rm": best["1rm"],
+        "max_weight": best["weight"],
+        "max_volume": best["volume"],
+        "max_reps": best["reps"],
+        "weight_is_assist": bool(weight_is_assist),
+        "by_rep_count": [{"reps": r, **{k: v for k, v in by_rep[r].items() if k != "_score"}} for r in sorted(by_rep)],
     }
 
 
@@ -74,34 +148,37 @@ def exercise_records(conn, exercise_name):
     itself stays in every exclusion list too, not just validation's accepted
     values -- the 2 real historical sets still carrying it need to keep
     being excluded exactly as they always were."""
-    row = conn.execute("SELECT id FROM exercises WHERE name = ?", (exercise_name.strip(),)).fetchone()
+    row = conn.execute("SELECT id, weight_is_assist FROM exercises WHERE name = ?", (exercise_name.strip(),)).fetchone()
     if row is None:
         return None
-    exercise_id = row["id"]
+    exercise_id, assist = row["id"], bool(row["weight_is_assist"])
 
+    # Sets without a weight count too since 2026-12-04 (bodyweight sets compete on reps, see set_scores).
     all_sets = conn.execute(
         """SELECT s.weight_kg, s.reps, s.logged_at, w.started_at, s.unilateral, s.weight_ratio
            FROM sets s JOIN workouts w ON w.id = s.workout_id
            WHERE s.exercise_id = ? AND s.set_type NOT IN ('failure', 'warmup', 'assisted')
-                 AND s.weight_kg IS NOT NULL AND s.reps IS NOT NULL""",
+                 AND s.reps IS NOT NULL""",
         (exercise_id,),
     ).fetchall()
 
     bilateral = [s for s in all_sets if not s["unilateral"]]
     unilateral = [s for s in all_sets if s["unilateral"]]
+    bw_at = bodyweight_lookup(conn) if assist else None
 
-    result = _compute_records(bilateral)
+    result = _compute_records(bilateral, assist, bw_at)
     is_unilateral = False
     if result is None:
-        result = _compute_records(unilateral)
+        result = _compute_records(unilateral, assist, bw_at)
         is_unilateral = True
     if result is None:
-        result = {"estimated_1rm": None, "max_weight": None, "max_volume": None, "by_rep_count": []}
+        result = {"estimated_1rm": _empty_record(), "max_weight": _empty_record(), "max_volume": _empty_record(),
+                  "max_reps": _empty_record(), "weight_is_assist": assist, "by_rep_count": []}
     result["unilateral"] = is_unilateral
     return result
 
 
-def flag_session_prs(sessions):
+def flag_session_prs(sessions, weight_is_assist=False, bw_at=None):
     """sessions: db.exercise_history()'s output, newest-first. Mutates each set
     dict in place with estimated_1rm (for the History tab's own "1RM" column,
     matching Strong's layout) plus three separate PR flags -- is_pr_1rm,
@@ -116,32 +193,30 @@ def flag_session_prs(sessions):
     two-handed numbers, but an exercise done consistently one-sided (Reverse
     Fly (Machine)) needs its own real progression track, not a permanent
     "never a PR" verdict."""
-    best = {False: {"weight": 0, "1rm": 0, "volume": 0}, True: {"weight": 0, "1rm": 0, "volume": 0}}
+    # 2026-12-04: scored by set_scores (assist exercises: less is better;
+    # bodyweight sets: reps), so a fourth flag is_pr_reps joins the three.
+    # Each session also gets bodyweight_kg (assist exercises only) so the
+    # live PR toast can score earlier sets exactly the same way.
+    best = {}  # (unilateral, kind) -> running best per PR key
     for session in reversed(sessions):  # walk oldest-first to build a running best
+        bw = bw_at(session["started_at"]) if (bw_at and weight_is_assist) else None
+        if weight_is_assist:
+            session["bodyweight_kg"] = bw
         for s in session["sets"]:
             raw_weight, reps = s.get("weight_kg"), s.get("reps")
-            # Effective weight (raw * weight_ratio, see _compute_records'
-            # own comment) -- a variant with a saved ratio competes on true
-            # comparable resistance, not the raw number off the machine.
             weight = raw_weight * (s.get("weight_ratio") or 1.0) if raw_weight is not None else None
-            if weight is None or reps is None or s.get("set_type") in ("failure", "warmup", "assisted"):
-                s["is_pr"] = False
-                s["is_pr_1rm"] = False
-                s["is_pr_weight"] = False
-                s["is_pr_volume"] = False
+            sc = None if s.get("set_type") in ("failure", "warmup", "assisted") else \
+                set_scores(raw_weight, s.get("weight_ratio"), reps, weight_is_assist, bw)
+            if sc is None:
+                s["is_pr"] = s["is_pr_1rm"] = s["is_pr_weight"] = s["is_pr_volume"] = s["is_pr_reps"] = False
                 s["estimated_1rm"] = estimated_1rm(weight, reps)
                 continue
-            lane = best[bool(s.get("unilateral"))]
-            e1rm = estimated_1rm(weight, reps) or 0
-            volume = weight * reps
-            s["estimated_1rm"] = e1rm
-            s["is_pr_1rm"] = e1rm > lane["1rm"]
-            s["is_pr_weight"] = weight > lane["weight"]
-            s["is_pr_volume"] = volume > lane["volume"]
-            s["is_pr"] = s["is_pr_1rm"] or s["is_pr_weight"] or s["is_pr_volume"]
-            lane["weight"] = max(lane["weight"], weight)
-            lane["1rm"] = max(lane["1rm"], e1rm)
-            lane["volume"] = max(lane["volume"], volume)
+            lane = best.setdefault((bool(s.get("unilateral")), sc["kind"]), {})
+            hit = beats(sc, lane)
+            s["estimated_1rm"] = sc["1rm"] if weight_is_assist else estimated_1rm(weight, reps)
+            s["is_pr_1rm"], s["is_pr_weight"], s["is_pr_volume"], s["is_pr_reps"] = hit["1rm"], hit["weight"], hit["volume"], hit["reps"]
+            s["is_pr"] = any(hit.values())
+            fold(sc, lane)
     return sessions
 
 
@@ -183,8 +258,8 @@ def exercise_summary_for_workout(conn, workout_id):
     got, so the UI can tag it (e.g. "(U)") instead of presenting a
     one-sided number as if it were a two-handed/two-legged one."""
     rows = conn.execute(
-        """SELECT e.name AS exercise_name, e.unit_type, s.weight_kg, s.reps,
-                  s.duration_sec, s.rpe, s.set_type, s.unilateral
+        """SELECT e.name AS exercise_name, e.unit_type, e.weight_is_assist, s.weight_kg, s.reps,
+                  s.duration_sec, s.rpe, s.set_type, s.unilateral, s.weight_ratio
            FROM sets s JOIN exercises e ON e.id = s.exercise_id
            WHERE s.workout_id = ? ORDER BY s.id""",
         (workout_id,),
@@ -207,10 +282,17 @@ def exercise_summary_for_workout(conn, workout_id):
             value = r["duration_sec"]
         elif unit_type == "reps_only":
             value = r["reps"]
+        elif r["weight_is_assist"]:
+            # least assistance is the best set (2026-12-04); the raw number is still what is shown
+            value = None if not r["reps"] else -(r["weight_kg"] or 0)  # no weight = no help, same as set_scores
         else:
             value = r["weight_kg"]
+            if not value and r["reps"]:
+                value = (-1e9, r["reps"])  # a bodyweight set: best by reps, below any weighted set
         if value is None:
             continue
+        if not isinstance(value, tuple):
+            value = (value, 0)
 
         # Tracked in a separate bucket, not excluded outright (2026-09-16
         # fix -- excluding it entirely made a session that's ALL unilateral
@@ -223,11 +305,10 @@ def exercise_summary_for_workout(conn, workout_id):
         current_best = entry[bucket_key]
         current_value = None
         if current_best is not None:
-            current_value = (current_best["duration_sec"] if unit_type == "time"
-                              else current_best["reps"] if unit_type == "reps_only"
-                              else current_best["weight_kg"])
+            current_value = current_best["_value"]
         if current_best is None or value > current_value:
             entry[bucket_key] = {
+                "_value": value,
                 "weight_kg": r["weight_kg"], "reps": r["reps"],
                 "duration_sec": r["duration_sec"], "rpe": r["rpe"],
                 "unilateral": bool(r["unilateral"]),
@@ -238,6 +319,8 @@ def exercise_summary_for_workout(conn, workout_id):
         if entry["best_set"] is None and entry["_best_unilateral"] is not None:
             entry["best_set"] = entry["_best_unilateral"]
         del entry["_best_unilateral"]
+        if entry["best_set"] is not None:
+            del entry["best_set"]["_value"]
 
     return [{"exercise_name": name, **grouped[name]} for name in order]
 
@@ -262,13 +345,21 @@ def workout_pr_counts(conn, workout_ids):
             FROM sets s JOIN workouts w ON w.id = s.workout_id
             WHERE s.exercise_id IN (SELECT DISTINCT exercise_id FROM sets WHERE workout_id IN ({marks}))
               AND s.set_type NOT IN ('failure', 'warmup', 'assisted')
-              AND s.weight_kg IS NOT NULL AND s.reps IS NOT NULL
+              AND s.reps IS NOT NULL
             ORDER BY w.started_at, s.workout_id, s.id""",
         list(wanted),
     ).fetchall()
+    # Scored by set_scores (2026-12-04); a set counts when it beats the weight,
+    # est. 1RM or (bodyweight sets) rep record, as before volume is not counted.
+    assist = _assist_flags(conn, {r["exercise_id"] for r in rows})
+    bw_at = bodyweight_lookup(conn) if any(assist.values()) else None
+
+    def scores(r):
+        a = assist.get(r["exercise_id"], False)
+        return set_scores(r["weight_kg"], r["weight_ratio"], r["reps"], a, bw_at(r["started_at"]) if (a and bw_at) else None)
 
     counts = {wid: 0 for wid in wanted}
-    best = {}  # (exercise_id, unilateral) -> [best_weight, best_1rm], over workouts already folded in
+    best = {}  # (exercise_id, unilateral, kind) -> running best, over workouts already folded in
     i = 0
     while i < len(rows):
         # One group per distinct started_at: score the wanted workouts in it
@@ -277,29 +368,22 @@ def workout_pr_counts(conn, workout_ids):
         j = i
         while j < len(rows) and rows[j]["started_at"] == started_at:
             j += 1
-        group = rows[i:j]
+        group = [(r, scores(r)) for r in rows[i:j]]
         local = {}  # (workout_id, lane) -> that workout's own running baseline
-        for r in group:
-            if r["workout_id"] not in wanted:
+        for r, sc in group:
+            if r["workout_id"] not in wanted or sc is None:
                 continue
-            lane = (r["exercise_id"], bool(r["unilateral"]))
+            lane = (r["exercise_id"], bool(r["unilateral"]), sc["kind"])
             key = (r["workout_id"], lane)
             if key not in local:
-                local[key] = list(best.get(lane, (0, 0)))
-            baseline = local[key]
-            weight = r["weight_kg"] * r["weight_ratio"]
-            e1rm = estimated_1rm(weight, r["reps"]) or 0
-            if weight > baseline[0] or e1rm > baseline[1]:
+                local[key] = dict(best.get(lane, {}))
+            hit = beats(sc, local[key])
+            if hit["weight"] or hit["1rm"] or hit["reps"]:
                 counts[r["workout_id"]] += 1
-                baseline[0] = max(baseline[0], weight)
-                baseline[1] = max(baseline[1], e1rm)
-        for r in group:
-            lane = (r["exercise_id"], bool(r["unilateral"]))
-            weight = r["weight_kg"] * r["weight_ratio"]
-            e1rm = estimated_1rm(weight, r["reps"]) or 0
-            entry = best.setdefault(lane, [0, 0])
-            entry[0] = max(entry[0], weight)
-            entry[1] = max(entry[1], e1rm)
+            fold(sc, local[key])
+        for r, sc in group:
+            if sc is not None:
+                fold(sc, best.setdefault((r["exercise_id"], bool(r["unilateral"]), sc["kind"]), {}))
         i = j
     return counts
 
@@ -310,44 +394,8 @@ def workout_pr_count(conn, workout_id):
     each set against only genuinely earlier workouts (by started_at), and lets
     a later set in the same session beat an earlier one in the same session
     (a real progressive-overload PR within one workout should still count)."""
-    workout = conn.execute("SELECT started_at FROM workouts WHERE id = ?", (workout_id,)).fetchone()
-    if workout is None:
+    # Same rules as workout_pr_counts, which since 2026-12-04 is the one
+    # implementation (assist exercises, bodyweight sets); kept for callers.
+    if conn.execute("SELECT 1 FROM workouts WHERE id = ?", (workout_id,)).fetchone() is None:
         return 0
-    sets = conn.execute(
-        "SELECT id, exercise_id, weight_kg, reps, set_type, unilateral, weight_ratio FROM sets WHERE workout_id = ? ORDER BY id",
-        (workout_id,),
-    ).fetchall()
-
-    count = 0
-    baseline_cache = {}  # (exercise_id, unilateral) -> [best_weight, best_1rm]
-    for s in sets:
-        if s["weight_kg"] is None or s["reps"] is None or s["set_type"] in ("failure", "warmup", "assisted"):
-            continue
-        weight = s["weight_kg"] * s["weight_ratio"]
-        # Keyed by laterality too (2026-09-16) -- a unilateral set only ever
-        # competes against prior unilateral sets of the same exercise, never
-        # against bilateral ones, so an always-one-sided exercise (Reverse
-        # Fly (Machine)) still gets real PR detection instead of never
-        # counting at all.
-        cache_key = (s["exercise_id"], bool(s["unilateral"]))
-        if cache_key not in baseline_cache:
-            prior = conn.execute(
-                """SELECT s2.weight_kg, s2.reps, s2.weight_ratio FROM sets s2 JOIN workouts w2 ON w2.id = s2.workout_id
-                   WHERE s2.exercise_id = ? AND w2.started_at < ? AND s2.set_type NOT IN ('failure', 'warmup', 'assisted')
-                         AND s2.unilateral = ?
-                         AND s2.weight_kg IS NOT NULL AND s2.reps IS NOT NULL""",
-                (cache_key[0], workout["started_at"], 1 if cache_key[1] else 0),
-            ).fetchall()
-            best_weight = max((p["weight_kg"] * p["weight_ratio"] for p in prior), default=0)
-            best_1rm = max((estimated_1rm(p["weight_kg"] * p["weight_ratio"], p["reps"]) or 0 for p in prior), default=0)
-            baseline_cache[cache_key] = [best_weight, best_1rm]
-
-        baseline = baseline_cache[cache_key]
-        e1rm = estimated_1rm(weight, s["reps"]) or 0
-        if weight > baseline[0] or e1rm > baseline[1]:
-            count += 1
-            baseline[0] = max(baseline[0], weight)
-            baseline[1] = max(baseline[1], e1rm)
-    return count
-
-
+    return workout_pr_counts(conn, [workout_id]).get(workout_id, 0)

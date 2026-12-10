@@ -172,9 +172,13 @@ class Handler(BaseHTTPRequestHandler):
                 if sessions is None:
                     self._json(404, {"error": "no history for exercise"})
                     return
-                records.flag_session_prs(sessions)
+                assist = db.get_exercise_weight_is_assist(conn, name)
+                bw_at = records.bodyweight_lookup(conn) if assist else None
+                records.flag_session_prs(sessions, assist, bw_at)
                 records.flag_duration_prs(sessions)
-                self._json(200, {"sessions": sessions})
+                # bodyweight_kg_now: what the live PR toast scores a new set of an assist exercise with
+                self._json(200, {"sessions": sessions, "weight_is_assist": assist,
+                                 "bodyweight_kg_now": bw_at(datetime.now().strftime("%Y-%m-%d")) if bw_at else None})
                 return
 
             m = RE_EXERCISE_STICKY_NOTE.match(path)
@@ -493,6 +497,7 @@ class Handler(BaseHTTPRequestHandler):
                     str(data.get("primary_muscles") or "").strip(),
                     unit_type,
                     str(data.get("instructions") or "").strip(),
+                    _optional_bool(data, "weight_is_assist"),
                 )
                 self._json(200, db.exercise_about(conn, name))
                 return
@@ -643,6 +648,16 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": f"{type(exc).__name__}: {exc}"})
         finally:
             conn.close()
+
+
+def _optional_bool(data, key):
+    """None when the key is absent (keep the stored value), else a real bool;
+    anything but true/false is refused rather than guessed."""
+    if key not in data:
+        return None
+    if not isinstance(data[key], bool):
+        raise ValueError(f"{key} must be true or false")
+    return data[key]
 
 
 def _clean_template_name(name):
