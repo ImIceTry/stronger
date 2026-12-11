@@ -51,6 +51,7 @@ const FEATURE_REGISTRY = [
 
   { id: "prToast", group: "feedback", label: "PR celebration", desc: "Toast when a set beats your previous best", where: "Pops up right after you log a set that beats your best." },
   { id: "anomalyHint", group: "feedback", label: "Low-weight warning", desc: "Asks about a set far below your usual weight", where: "Appears right after you log a weight far below your usual." },
+  { id: "highWeightHint", group: "feedback", defaultOff: true, requires: "anomalyHint", label: "High-weight warning", desc: "Asks about a set far above last time's heaviest on the same machine (more than 30% and at least 10 kg), so a typo doesn't become your record", where: "Appears right after you log a weight far above last time's." },
   { id: "finishSummary", group: "feedback", label: "Finish summary", desc: "Review screen with a comparison to last time before saving", where: "Appears after you tap Finish, before the workout is saved." },
   { id: "workoutNotification", group: "feedback", label: "Workout notification", desc: "Ongoing notification with rest countdown and next set (app only)", where: "In your phone's notification shade while a workout runs." },
   { id: "statsCharts", group: "app", defaultOff: true, label: "Statistics charts", desc: "Charts drawn by the app: progress of one exercise, which lifts are moving, volume / workouts / time per week, and a training calendar. Needs no Grafana; without a Grafana snapshot base the empty Grafana panels are hidden", where: "The Statistics tab" },
