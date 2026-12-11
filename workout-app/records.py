@@ -155,17 +155,33 @@ def exercise_records(conn, exercise_name):
 
     # Sets without a weight count too since 2026-12-04 (bodyweight sets compete on reps, see set_scores).
     all_sets = conn.execute(
-        """SELECT s.weight_kg, s.reps, s.logged_at, w.started_at, s.unilateral, s.weight_ratio
+        """SELECT s.weight_kg, s.reps, s.logged_at, w.started_at, s.unilateral, s.weight_ratio, s.variant
            FROM sets s JOIN workouts w ON w.id = s.workout_id
            WHERE s.exercise_id = ? AND s.set_type NOT IN ('failure', 'warmup', 'assisted')
                  AND s.reps IS NOT NULL""",
         (exercise_id,),
     ).fetchall()
 
+    bw_at = bodyweight_lookup(conn) if assist else None
+    result = _lane_records(all_sets, assist, bw_at)
+    # The same records per machine (variant; "" = untagged), next to the
+    # all-machines ones above, for the app's "Records per machine" switch
+    # (2026-12-10): two stacks that read 25 and 80 for the same pull are on
+    # different scales. Always sent; an app without the switch ignores it.
+    machines = {}
+    for st in all_sets:
+        machines.setdefault(st["variant"] or "", []).append(st)
+    result["by_machine"] = {
+        m: {**_lane_records(sets, assist, bw_at), "last_used": max(x["started_at"] for x in sets)}
+        for m, sets in machines.items()
+    }
+    return result
+
+
+def _lane_records(all_sets, assist, bw_at):
+    """Records of one set list: the bilateral lane, else the unilateral one."""
     bilateral = [s for s in all_sets if not s["unilateral"]]
     unilateral = [s for s in all_sets if s["unilateral"]]
-    bw_at = bodyweight_lookup(conn) if assist else None
-
     result = _compute_records(bilateral, assist, bw_at)
     is_unilateral = False
     if result is None:
@@ -197,7 +213,10 @@ def flag_session_prs(sessions, weight_is_assist=False, bw_at=None):
     # bodyweight sets: reps), so a fourth flag is_pr_reps joins the three.
     # Each session also gets bodyweight_kg (assist exercises only) so the
     # live PR toast can score earlier sets exactly the same way.
+    # machine_pr (2026-12-10): the same four flags with each machine
+    # (variant) as its own lane, for the app's "Records per machine" switch.
     best = {}  # (unilateral, kind) -> running best per PR key
+    best_m = {}  # (unilateral, kind, machine) -> running best per PR key
     for session in reversed(sessions):  # walk oldest-first to build a running best
         bw = bw_at(session["started_at"]) if (bw_at and weight_is_assist) else None
         if weight_is_assist:
@@ -209,6 +228,7 @@ def flag_session_prs(sessions, weight_is_assist=False, bw_at=None):
                 set_scores(raw_weight, s.get("weight_ratio"), reps, weight_is_assist, bw)
             if sc is None:
                 s["is_pr"] = s["is_pr_1rm"] = s["is_pr_weight"] = s["is_pr_volume"] = s["is_pr_reps"] = False
+                s["machine_pr"] = {k: False for k in PR_KEYS}
                 s["estimated_1rm"] = estimated_1rm(weight, reps)
                 continue
             lane = best.setdefault((bool(s.get("unilateral")), sc["kind"]), {})
@@ -217,6 +237,9 @@ def flag_session_prs(sessions, weight_is_assist=False, bw_at=None):
             s["is_pr_1rm"], s["is_pr_weight"], s["is_pr_volume"], s["is_pr_reps"] = hit["1rm"], hit["weight"], hit["volume"], hit["reps"]
             s["is_pr"] = any(hit.values())
             fold(sc, lane)
+            lane_m = best_m.setdefault((bool(s.get("unilateral")), sc["kind"], s.get("variant") or ""), {})
+            s["machine_pr"] = beats(sc, lane_m)
+            fold(sc, lane_m)
     return sessions
 
 
@@ -326,6 +349,11 @@ def exercise_summary_for_workout(conn, workout_id):
 
 
 def workout_pr_counts(conn, workout_ids):
+    """{workout_id: pr_count}; see workout_pr_counts_both."""
+    return workout_pr_counts_both(conn, workout_ids)[0]
+
+
+def workout_pr_counts_both(conn, workout_ids):
     """{workout_id: pr_count} for many workouts at once -- same result as
     calling workout_pr_count per id (verified against every real workout,
     2026-09-30), but one query plus a single oldest-first walk instead of a
@@ -338,10 +366,11 @@ def workout_pr_counts(conn, workout_ids):
     laterality, and a later set in the same workout may beat an earlier one."""
     wanted = set(workout_ids)
     if not wanted:
-        return {}
+        return {}, {}
     marks = ",".join("?" * len(wanted))
     rows = conn.execute(
-        f"""SELECT s.workout_id, s.exercise_id, s.unilateral, s.weight_kg, s.reps, s.weight_ratio, w.started_at
+        f"""SELECT s.workout_id, s.exercise_id, s.unilateral, s.weight_kg, s.reps, s.weight_ratio, w.started_at,
+                   COALESCE(s.variant, '') AS machine
             FROM sets s JOIN workouts w ON w.id = s.workout_id
             WHERE s.exercise_id IN (SELECT DISTINCT exercise_id FROM sets WHERE workout_id IN ({marks}))
               AND s.set_type NOT IN ('failure', 'warmup', 'assisted')
@@ -358,8 +387,12 @@ def workout_pr_counts(conn, workout_ids):
         a = assist.get(r["exercise_id"], False)
         return set_scores(r["weight_kg"], r["weight_ratio"], r["reps"], a, bw_at(r["started_at"]) if (a and bw_at) else None)
 
-    counts = {wid: 0 for wid in wanted}
-    best = {}  # (exercise_id, unilateral, kind) -> running best, over workouts already folded in
+    # Returns (counts, counts_by_machine): the second with each machine
+    # (variant) as its own lane, for the app's "Records per machine" switch.
+    lane_of = (lambda r, sc: (r["exercise_id"], bool(r["unilateral"]), sc["kind"]),
+               lambda r, sc: (r["exercise_id"], bool(r["unilateral"]), sc["kind"], r["machine"]))
+    results = ({wid: 0 for wid in wanted}, {wid: 0 for wid in wanted})
+    bests = ({}, {})  # lane -> running best, over workouts already folded in
     i = 0
     while i < len(rows):
         # One group per distinct started_at: score the wanted workouts in it
@@ -369,23 +402,24 @@ def workout_pr_counts(conn, workout_ids):
         while j < len(rows) and rows[j]["started_at"] == started_at:
             j += 1
         group = [(r, scores(r)) for r in rows[i:j]]
-        local = {}  # (workout_id, lane) -> that workout's own running baseline
-        for r, sc in group:
-            if r["workout_id"] not in wanted or sc is None:
-                continue
-            lane = (r["exercise_id"], bool(r["unilateral"]), sc["kind"])
-            key = (r["workout_id"], lane)
-            if key not in local:
-                local[key] = dict(best.get(lane, {}))
-            hit = beats(sc, local[key])
-            if hit["weight"] or hit["1rm"] or hit["reps"]:
-                counts[r["workout_id"]] += 1
-            fold(sc, local[key])
-        for r, sc in group:
-            if sc is not None:
-                fold(sc, best.setdefault((r["exercise_id"], bool(r["unilateral"]), sc["kind"]), {}))
+        for lane_fn, counts, best in zip(lane_of, results, bests):
+            local = {}  # (workout_id, lane) -> that workout's own running baseline
+            for r, sc in group:
+                if r["workout_id"] not in wanted or sc is None:
+                    continue
+                lane = lane_fn(r, sc)
+                key = (r["workout_id"], lane)
+                if key not in local:
+                    local[key] = dict(best.get(lane, {}))
+                hit = beats(sc, local[key])
+                if hit["weight"] or hit["1rm"] or hit["reps"]:
+                    counts[r["workout_id"]] += 1
+                fold(sc, local[key])
+            for r, sc in group:
+                if sc is not None:
+                    fold(sc, best.setdefault(lane_fn(r, sc), {}))
         i = j
-    return counts
+    return results
 
 
 def workout_pr_count(conn, workout_id):

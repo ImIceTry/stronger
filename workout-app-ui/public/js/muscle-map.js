@@ -464,7 +464,7 @@ async function renderMuscleMap() {
   let scores = {};
   try {
     const data = await apiGet("/api/muscle-scores");
-    scores = data.muscles;
+    scores = typeof muscleScoresShown === "function" ? muscleScoresShown(data.muscles) : data.muscles;
     renderWeeklySets(scores);
   } catch (err) {
     container.innerHTML = "<div class='meta'>Can't load muscle stats right now (offline?).</div>";

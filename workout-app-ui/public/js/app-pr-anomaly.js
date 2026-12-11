@@ -129,7 +129,7 @@ async function checkForPr(exerciseName, set) {
   const sc = prSetScores(set, meta.assist, meta.bodyweightNow);
   if (!sc) return;
   const lanes = prPriorBests([{ sets: earlierThisWorkout, bodyweight_kg: meta.bodyweightNow }, ...sessions], meta.assist);
-  const hit = prBeats(sc, lanes[`${!!set.unilateral}|${sc.kind}`] || {});
+  const hit = prBeats(sc, lanes[`${!!set.unilateral}|${sc.kind}${typeof prLaneMachineSuffix === "function" ? prLaneMachineSuffix(set) : ""}`] || {});
   // Same order as the History tab's pills.
   const hits = ["1rm", "weight", "volume", "reps"].filter((k) => hit[k]).map((k) => PR_HIT_LABELS[k]);
   if (hits.length) showPrToast(exerciseName, hits);

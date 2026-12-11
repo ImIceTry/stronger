@@ -184,7 +184,7 @@ def muscle_group_scores(conn, recent_days=30, prior_days=90, stale_days=14):
 
     rows = conn.execute(
         """SELECT e.primary_muscles AS muscle, s.exercise_id, s.weight_kg, s.reps,
-                  w.started_at, s.unilateral, s.weight_ratio
+                  w.started_at, s.unilateral, s.weight_ratio, COALESCE(s.variant, '') AS machine
            FROM sets s
            JOIN workouts w ON w.id = s.workout_id
            JOIN exercises e ON e.id = s.exercise_id
@@ -205,7 +205,7 @@ def muscle_group_scores(conn, recent_days=30, prior_days=90, stale_days=14):
     # above (a muscle group's "all-time peak" has to look further back than
     # prior_days whenever real history goes back further, which it does).
     alltime_rows = conn.execute(
-        """SELECT s.exercise_id, s.weight_kg, s.reps, s.unilateral, s.weight_ratio
+        """SELECT s.exercise_id, s.weight_kg, s.reps, s.unilateral, s.weight_ratio, COALESCE(s.variant, '') AS machine
            FROM sets s
            JOIN exercises e ON e.id = s.exercise_id
            WHERE e.unit_type = 'weight_reps'
@@ -229,125 +229,135 @@ def muscle_group_scores(conn, recent_days=30, prior_days=90, stale_days=14):
 
     rows = [r for r in rows if _in_lane(r)]
 
-    alltime_best_1rm = {}
-    alltime_best_weight = {}
-    for r in alltime_rows:
-        if not _in_lane(r):
-            continue
-        e1rm = estimated_1rm(r["weight_kg"], r["reps"]) or 0
-        eid = r["exercise_id"]
-        if e1rm > alltime_best_1rm.get(eid, 0):
-            alltime_best_1rm[eid] = e1rm
-        if r["weight_kg"] > alltime_best_weight.get(eid, 0):
-            alltime_best_weight[eid] = r["weight_kg"]
-
     # started_at is stored as a naive "YYYY-MM-DD HH:MM:SS" string (no
     # timezone), so `now` has to stay naive too for the comparisons below --
     # already computed above as a naive UTC datetime.
     recent_cutoff = now - timedelta(days=recent_days)
 
-    # muscle -> exercise_id -> {"recent_1rm": [...], "recent_pct1rm": [...], "prior_1rm": [...], "weight": <this exercise's role weight for this muscle>}
-    by_muscle = {}
-    for r in rows:
-        eid = r["exercise_id"]
-        started = datetime.strptime(r["started_at"], "%Y-%m-%d %H:%M:%S")
-        e1rm = estimated_1rm(r["weight_kg"], r["reps"])
-        if e1rm is None:
-            continue
-        for muscle, muscle_weight in _parse_muscles(r["muscle"]):
-            bucket = by_muscle.setdefault(muscle, {}).setdefault(
-                eid, {"recent_1rm": [], "recent_pct1rm": [], "prior_1rm": [], "weight": muscle_weight}
+    # The strength/intensity/progress below per exercise (key_of = exercise id),
+    # and once more per exercise and machine (2026-12-10, the app's "Records
+    # per machine" switch): two stacks reading 25 and 80 for the same pull
+    # otherwise read a switch of station as a 30 % drop.
+    def scores_by(key_of):
+        alltime_best_1rm = {}
+        alltime_best_weight = {}
+        for r in alltime_rows:
+            if not _in_lane(r):
+                continue
+            e1rm = estimated_1rm(r["weight_kg"], r["reps"]) or 0
+            eid = key_of(r)
+            if e1rm > alltime_best_1rm.get(eid, 0):
+                alltime_best_1rm[eid] = e1rm
+            if r["weight_kg"] > alltime_best_weight.get(eid, 0):
+                alltime_best_weight[eid] = r["weight_kg"]
+
+        # muscle -> exercise_id -> {"recent_1rm": [...], "recent_pct1rm": [...], "prior_1rm": [...], "weight": <this exercise's role weight for this muscle>}
+        by_muscle = {}
+        for r in rows:
+            eid = key_of(r)
+            started = datetime.strptime(r["started_at"], "%Y-%m-%d %H:%M:%S")
+            e1rm = estimated_1rm(r["weight_kg"], r["reps"])
+            if e1rm is None:
+                continue
+            for muscle, muscle_weight in _parse_muscles(r["muscle"]):
+                bucket = by_muscle.setdefault(muscle, {}).setdefault(
+                    eid, {"recent_1rm": [], "recent_pct1rm": [], "prior_1rm": [], "weight": muscle_weight}
+                )
+                best_w = alltime_best_weight.get(eid) or 0
+                if started >= recent_cutoff:
+                    bucket["recent_1rm"].append(e1rm)
+                    if best_w > 0:
+                        bucket["recent_pct1rm"].append(100.0 * r["weight_kg"] / best_w)
+                else:
+                    bucket["prior_1rm"].append(e1rm)
+
+        results = {}
+        for muscle, exercises in by_muscle.items():
+            strength_terms = []  # (weight, ratio) per exercise, weight = recent set count * role weight
+            intensity_terms = []  # (role weight, %1RM value) per set
+            recent_1rm_terms = []  # (role weight, est-1RM value) per set
+            progress_terms = []  # (weight, recent/prior ratio) per exercise trained in both periods
+
+            for eid, data in exercises.items():
+                w = data["weight"]
+                all_time = alltime_best_1rm.get(eid) or 0
+                if data["recent_1rm"] and all_time > 0:
+                    recent_best = max(data["recent_1rm"])
+                    ratio = min(1.0, recent_best / all_time)
+                    strength_terms.append((w * len(data["recent_1rm"]), ratio))
+                intensity_terms.extend((w, v) for v in data["recent_pct1rm"])
+                recent_1rm_terms.extend((w, v) for v in data["recent_1rm"])
+                # A 0kg set has est-1RM 0, which would read as a collapse of
+                # strength rather than "no load to compare".
+                recent = [v for v in data["recent_1rm"] if v > 0]
+                prior = [v for v in data["prior_1rm"] if v > 0]
+                if recent and prior:
+                    exercise_ratio = (sum(recent) / len(recent)) / (sum(prior) / len(prior))
+                    progress_terms.append((w * len(recent), exercise_ratio))
+
+            if not recent_1rm_terms:
+                # No real recent (last recent_days) weight_reps training for this
+                # muscle -- leave strength/intensity/progress unset rather than
+                # fabricate them from stale/prior-only data. Staleness (below)
+                # still gets computed from ALL set types, independent of this.
+                results[muscle] = None
+                continue
+
+            # strength: weighted average of each exercise's recent-vs-all-time ratio
+            total_weight = sum(w for w, _ in strength_terms)
+            strength = (
+                sum(w * ratio for w, ratio in strength_terms) / total_weight
+                if total_weight > 0
+                else None
             )
-            best_w = alltime_best_weight.get(eid) or 0
-            if started >= recent_cutoff:
-                bucket["recent_1rm"].append(e1rm)
-                if best_w > 0:
-                    bucket["recent_pct1rm"].append(100.0 * r["weight_kg"] / best_w)
+
+            # intensity: weighted average %1RM across recent real sets (role
+            # weight, not just a plain mean, so a secondary-mover exercise pulls
+            # this half as hard as a primary one would), capped at 100 (a set
+            # can't exceed the exercise's own all-time-best weight without
+            # redefining what "all-time-best" means mid-calculation)
+            total_iw = sum(w for w, _ in intensity_terms)
+            intensity = (
+                min(100.0, sum(w * v for w, v in intensity_terms) / total_iw) / 100.0
+                if total_iw > 0
+                else None
+            )
+
+            # progress: weighted average of each exercise's own recent/prior
+            # ratio -- 1.0 (flat) maps to the midpoint of the 0-1 output range,
+            # clamped to +/-50% so one noisy outlier set can't swing the whole
+            # muscle group's color
+            if progress_terms:
+                raw_ratio = sum(w * r for w, r in progress_terms) / sum(w for w, _ in progress_terms)
+                clamped = max(0.5, min(1.5, raw_ratio))
+                progress = (clamped - 0.5) / 1.0  # maps [0.5, 1.5] -> [0, 1]
+                # Same ratio the clamped progress score above is built from,
+                # exposed unclamped as a real percentage instead of a raw kg
+                # delta (2026-09-16, switched from kg -- a flat "+5kg" reads
+                # very differently across muscle groups with wildly different
+                # absolute loads, e.g. a 30kg lateral raise vs a 150kg leg
+                # press; percentage is the same unit everywhere since it's
+                # already the ratio the color itself is derived from).
+                progress_pct_delta = round((raw_ratio - 1) * 100, 1)
             else:
-                bucket["prior_1rm"].append(e1rm)
+                # no exercise with loaded sets in both periods to compare (e.g. a
+                # muscle only just started being trained, or every exercise for
+                # it is new) -- neither reward nor penalize, and no real delta to
+                # report either.
+                progress = 0.5
+                progress_pct_delta = None
 
-    results = {}
-    for muscle, exercises in by_muscle.items():
-        strength_terms = []  # (weight, ratio) per exercise, weight = recent set count * role weight
-        intensity_terms = []  # (role weight, %1RM value) per set
-        recent_1rm_terms = []  # (role weight, est-1RM value) per set
-        progress_terms = []  # (weight, recent/prior ratio) per exercise trained in both periods
+            results[muscle] = {
+                "strength": round(strength, 3) if strength is not None else None,
+                "intensity": round(intensity, 3) if intensity is not None else None,
+                "progress": round(progress, 3),
+                "progress_pct_delta": progress_pct_delta,
+            }
 
-        for eid, data in exercises.items():
-            w = data["weight"]
-            all_time = alltime_best_1rm.get(eid) or 0
-            if data["recent_1rm"] and all_time > 0:
-                recent_best = max(data["recent_1rm"])
-                ratio = min(1.0, recent_best / all_time)
-                strength_terms.append((w * len(data["recent_1rm"]), ratio))
-            intensity_terms.extend((w, v) for v in data["recent_pct1rm"])
-            recent_1rm_terms.extend((w, v) for v in data["recent_1rm"])
-            # A 0kg set has est-1RM 0, which would read as a collapse of
-            # strength rather than "no load to compare".
-            recent = [v for v in data["recent_1rm"] if v > 0]
-            prior = [v for v in data["prior_1rm"] if v > 0]
-            if recent and prior:
-                exercise_ratio = (sum(recent) / len(recent)) / (sum(prior) / len(prior))
-                progress_terms.append((w * len(recent), exercise_ratio))
+        return results
 
-        if not recent_1rm_terms:
-            # No real recent (last recent_days) weight_reps training for this
-            # muscle -- leave strength/intensity/progress unset rather than
-            # fabricate them from stale/prior-only data. Staleness (below)
-            # still gets computed from ALL set types, independent of this.
-            results[muscle] = None
-            continue
-
-        # strength: weighted average of each exercise's recent-vs-all-time ratio
-        total_weight = sum(w for w, _ in strength_terms)
-        strength = (
-            sum(w * ratio for w, ratio in strength_terms) / total_weight
-            if total_weight > 0
-            else None
-        )
-
-        # intensity: weighted average %1RM across recent real sets (role
-        # weight, not just a plain mean, so a secondary-mover exercise pulls
-        # this half as hard as a primary one would), capped at 100 (a set
-        # can't exceed the exercise's own all-time-best weight without
-        # redefining what "all-time-best" means mid-calculation)
-        total_iw = sum(w for w, _ in intensity_terms)
-        intensity = (
-            min(100.0, sum(w * v for w, v in intensity_terms) / total_iw) / 100.0
-            if total_iw > 0
-            else None
-        )
-
-        # progress: weighted average of each exercise's own recent/prior
-        # ratio -- 1.0 (flat) maps to the midpoint of the 0-1 output range,
-        # clamped to +/-50% so one noisy outlier set can't swing the whole
-        # muscle group's color
-        if progress_terms:
-            raw_ratio = sum(w * r for w, r in progress_terms) / sum(w for w, _ in progress_terms)
-            clamped = max(0.5, min(1.5, raw_ratio))
-            progress = (clamped - 0.5) / 1.0  # maps [0.5, 1.5] -> [0, 1]
-            # Same ratio the clamped progress score above is built from,
-            # exposed unclamped as a real percentage instead of a raw kg
-            # delta (2026-09-16, switched from kg -- a flat "+5kg" reads
-            # very differently across muscle groups with wildly different
-            # absolute loads, e.g. a 30kg lateral raise vs a 150kg leg
-            # press; percentage is the same unit everywhere since it's
-            # already the ratio the color itself is derived from).
-            progress_pct_delta = round((raw_ratio - 1) * 100, 1)
-        else:
-            # no exercise with loaded sets in both periods to compare (e.g. a
-            # muscle only just started being trained, or every exercise for
-            # it is new) -- neither reward nor penalize, and no real delta to
-            # report either.
-            progress = 0.5
-            progress_pct_delta = None
-
-        results[muscle] = {
-            "strength": round(strength, 3) if strength is not None else None,
-            "intensity": round(intensity, 3) if intensity is not None else None,
-            "progress": round(progress, 3),
-            "progress_pct_delta": progress_pct_delta,
-        }
+    results = scores_by(lambda r: r["exercise_id"])
+    results_by_machine = scores_by(lambda r: (r["exercise_id"], r["machine"]))
 
     sets_7d = weekly_hard_sets(conn, now)
 
@@ -382,6 +392,7 @@ def muscle_group_scores(conn, recent_days=30, prior_days=90, stale_days=14):
             "intensity": detail["intensity"] if detail else None,
             "progress": detail["progress"] if detail else None,
             "progress_pct_delta": detail["progress_pct_delta"] if detail else None,
+            "by_machine": results_by_machine.get(muscle),
             "sets_7d": round(sets_7d.get(muscle, 0.0), 1),
         }
 

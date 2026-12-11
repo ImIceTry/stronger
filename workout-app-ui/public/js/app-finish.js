@@ -273,7 +273,7 @@ function countSessionPrs(sets) {
     const meta = prMetaFor(s.exercise_name);
     const sc = prSetScores(s, meta.assist, meta.bodyweightNow);
     if (!sc) continue;
-    const lane = `${!!s.unilateral}|${sc.kind}`;
+    const lane = `${!!s.unilateral}|${sc.kind}${typeof prLaneMachineSuffix === "function" ? prLaneMachineSuffix(s) : ""}`;
     const key = `${s.exercise_name}|${lane}`;
     if (!baselines[key]) baselines[key] = { ...(prPriorBests(history, meta.assist)[lane] || {}) };
     const hit = prBeats(sc, baselines[key]);
@@ -307,7 +307,7 @@ async function fillFinishComparison(el, name, startedAt, sets, durationSec) {
     `<div class="finish-compare-row"><span>Sets</span><span>${sets.length} <em class="${deltaClass(setDelta)}">${signed(setDelta, "")}</em></span></div>`,
   ];
   if (prs != null) {
-    rows.push(`<div class="finish-compare-row"><span>PRs</span><span>${prs} <em>last time ${last.pr_count ?? 0}</em></span></div>`);
+    rows.push(`<div class="finish-compare-row"><span>PRs</span><span>${prs} <em>last time ${typeof workoutPrCountShown === "function" ? workoutPrCountShown(last) : last.pr_count ?? 0}</em></span></div>`);
   }
   if (last.duration_sec) {
     const minDelta = Math.round((durationSec - last.duration_sec) / 60);

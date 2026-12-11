@@ -305,11 +305,12 @@ async function loadExerciseHistoryTab(name) {
               : `${setNumHtml}${s.weight_kg ?? "-"} kg &times; ${s.reps ?? "-"}${rpeTag}`;
             const right = s.estimated_1rm != null ? Math.round(s.estimated_1rm) : "-";
             const pills = [];
-            if (s.is_pr_1rm) pills.push("1RM");
-            if (s.is_pr_weight) pills.push("Weight");
-            if (s.is_pr_volume) pills.push("Vol.");
-            if (s.is_pr_reps) pills.push("Reps");
-            if (!s.is_pr_1rm && !s.is_pr_weight && !s.is_pr_volume && !s.is_pr_reps && s.is_pr) pills.push("PR");
+            const f = typeof setPrFlags === "function" ? setPrFlags(s) : s;
+            if (f.is_pr_1rm) pills.push("1RM");
+            if (f.is_pr_weight) pills.push("Weight");
+            if (f.is_pr_volume) pills.push("Vol.");
+            if (f.is_pr_reps) pills.push("Reps");
+            if (!f.is_pr_1rm && !f.is_pr_weight && !f.is_pr_volume && !f.is_pr_reps && f.is_pr) pills.push("PR");
             const pillsHtml = pills.length
               ? `<div class="pr-pills">${pills.map((p) => `<span class="pr-pill">&#127942; ${p}</span>`).join("")}</div>`
               : "";
@@ -445,12 +446,15 @@ async function loadExerciseChartsTab(name) {
   const panel = document.getElementById("ed-panel-charts");
   panel.innerHTML = skeletonHtml(2);
   try {
-    const [recordsData, historyData] = await Promise.all([
+    const [allRecords, historyData] = await Promise.all([
       apiGet(`/api/exercises/${encodeURIComponent(name)}/records`),
       apiGet(`/api/exercises/${encodeURIComponent(name)}/history`),
     ]);
+    const view = typeof recordsMachineView === "function" ? recordsMachineView(name, allRecords) : { records: allRecords, machine: null, chipsHtml: "" };
+    const recordsData = view.records;
     const assist = !!recordsData.weight_is_assist;
-    const fullSeries = computeExerciseSessionSeries(historyData.sessions, assist);
+    const sessions = view.machine != null ? sessionsOnMachine(historyData.sessions, view.machine) : historyData.sessions;
+    const fullSeries = computeExerciseSessionSeries(sessions, assist);
     const metrics = [
       { key: "best1rm", title: "Est. 1RM over time", unit: "kg", value: recordsData.estimated_1rm.value },
       { key: "maxWeight", title: assist ? "Least assistance over time" : "Max weight over time", unit: "kg", value: recordsData.max_weight.value },
@@ -466,7 +470,7 @@ async function loadExerciseChartsTab(name) {
     const unilateralNote = recordsData.unilateral
       ? `<div class="chart-stub-note">These records are from unilateral (one-sided) sets -- no bilateral history exists for this exercise to prefer instead.</div>`
       : "";
-    panel.innerHTML = unilateralNote + metrics.map((m) => `
+    panel.innerHTML = view.chipsHtml + unilateralNote + metrics.map((m) => `
       <div class="chart-card" data-chart-key="${m.key}" data-chart-range="all">
         <div class="chart-card-header">
           <span>${m.title}</span>
@@ -475,6 +479,7 @@ async function loadExerciseChartsTab(name) {
         <div class="chart-card-value">${m.value ?? "-"} ${m.unit}</div>
         <div class="chart-body">${renderTrendChartSvg(seriesFor(m.key, fullSeries), m.key, m.unit)}</div>
       </div>`).join("");
+    if (view.chipsHtml) wireRecordsMachineChips(panel, name, loadExerciseChartsTab);
 
     panel.querySelectorAll("[data-chart-key]").forEach((card) => {
       const key = card.dataset.chartKey;
@@ -507,7 +512,9 @@ async function loadExerciseRecordsTab(name) {
   const panel = document.getElementById("ed-panel-records");
   panel.innerHTML = skeletonHtml(2);
   try {
-    const r = await apiGet(`/api/exercises/${encodeURIComponent(name)}/records`);
+    const allRecords = await apiGet(`/api/exercises/${encodeURIComponent(name)}/records`);
+    const view = typeof recordsMachineView === "function" ? recordsMachineView(name, allRecords) : { records: allRecords, chipsHtml: "" };
+    const r = view.records;
     const assist = !!r.weight_is_assist;
     const repRows = r.by_rep_count
       .map((row) => `<div class="reps-table-row"><span>${row.reps}</span><span>${row.weight_kg}kg${assist ? " assist" : ""}${assist && row.estimated_1rm == null ? "" : ` (est. ${row.estimated_1rm ?? "-"}kg)`}</span><span>${escapeHtml(row.date)}</span></div>`)
@@ -521,6 +528,7 @@ async function loadExerciseRecordsTab(name) {
     panel.innerHTML = `
       <div class="detail ed-info-card">
         <div class="section-label">Personal Records</div>
+        ${view.chipsHtml}
         ${r.unilateral ? `<div class="meta">One-sided (unilateral) track -- no bilateral history exists for this exercise.</div>` : ""}
         ${assistNote}
         <div class="records-row"><span class="label">Estimated 1RM</span><span class="value">${r.estimated_1rm.value ?? "-"} kg</span></div>
@@ -532,6 +540,7 @@ async function loadExerciseRecordsTab(name) {
         ${repRows || "<div class='meta'>Not enough data yet.</div>"}
       </div>
     `;
+    if (view.chipsHtml) wireRecordsMachineChips(panel, name, loadExerciseRecordsTab);
     const btn = document.getElementById("view-records-history-btn");
     if (btn) {
       btn.addEventListener("click", () => {
