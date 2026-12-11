@@ -153,6 +153,7 @@ async function startTemplateBuilder() {
   await startWorkout(null);
   buildingTemplateMode = true;
   activeWorkout.name = "";
+  persistActiveWorkout();
   document.getElementById("workout-name").placeholder = "Template name";
   renderActiveScreen();
 }

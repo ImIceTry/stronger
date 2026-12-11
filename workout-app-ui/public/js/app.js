@@ -313,7 +313,7 @@ function startEditingWorkout(workout) {
 
 function persistActiveWorkout() {
   if (activeWorkout) {
-    localStorage.setItem(ACTIVE_WORKOUT_KEY, JSON.stringify({ activeWorkout, editingWorkoutId }));
+    localStorage.setItem(ACTIVE_WORKOUT_KEY, JSON.stringify({ activeWorkout, editingWorkoutId, buildingTemplateMode }));
   } else {
     localStorage.removeItem(ACTIVE_WORKOUT_KEY);
   }
@@ -333,6 +333,10 @@ function restoreActiveWorkout() {
     }
     activeWorkout = parsed.activeWorkout;
     editingWorkoutId = parsed.editingWorkoutId || null;
+    // Without this a reload while building or editing a template (iOS drops a
+    // backgrounded PWA) turned it into a running workout that Finish would log.
+    buildingTemplateMode = !!parsed.buildingTemplateMode;
+    if (buildingTemplateMode) document.getElementById("workout-name").placeholder = "Template name";
     if (!activeWorkout.supersets) activeWorkout.supersets = {};
     if (!activeWorkout.exerciseNotes) activeWorkout.exerciseNotes = {};
     if (!activeWorkout.restOverrides) activeWorkout.restOverrides = {};
@@ -1278,7 +1282,29 @@ function captureRealRestOnPriorSet(exerciseName, confirmedAt) {
   }
 }
 
-function logSet(exerciseName, index, fields) {
+// Same caps as the backend's validation.py (MAX_WEIGHT_KG, MAX_REPS). The numpad
+// takes up to four digits, and a set above either cap makes the server refuse
+// the whole workout, which then waits in the offline queue for good.
+const SET_WEIGHT_MAX_KG = 500;
+const SET_REPS_MAX = 200;
+
+function setOverServerLimits(fields) {
+  if (fields.weight_kg != null && fields.weight_kg > SET_WEIGHT_MAX_KG) return `${fields.weight_kg} kg is more than ${SET_WEIGHT_MAX_KG} kg`;
+  if (fields.reps != null && fields.reps > SET_REPS_MAX) return `${fields.reps} reps is more than ${SET_REPS_MAX}`;
+  return null;
+}
+
+// opts.quiet: no low-weight question, no PR toast and no alert for a set over
+// the caps. Finish's "Complete them" uses it: a question opened there replaced
+// the finish summary and stopped Finish. Returns false when the set was not
+// logged (over the caps), true otherwise.
+function logSet(exerciseName, index, fields, opts = {}) {
+  const overLimit = setOverServerLimits(fields);
+  if (overLimit) {
+    // opts.quiet callers (Finish's "Complete them") collect these and say it once
+    if (!opts.quiet) alert(`${overLimit}, which the server can't save. Check the number and log the set again.`);
+    return false;
+  }
   const setOrder = index + 1;
   const restOn = featureEnabled("restTimer");
   const restSeconds = restOn ? restSecondsFor(exerciseName, index) : null;
@@ -1364,12 +1390,13 @@ function logSet(exerciseName, index, fields) {
   // fine when called directly. setTimeout queues this as a new macrotask
   // strictly after the already-queued popstate task from that back(), so
   // the nav-layer stack has always finished settling by the time this runs.
-  setTimeout(() => checkForLogAnomaly(exerciseName, newSet), 0);
+  if (!opts.quiet) setTimeout(() => checkForLogAnomaly(exerciseName, newSet), 0);
   // No nav-layer/history interaction at all here (unlike the anomaly hint
   // above) -- a PR is purely celebratory, nothing to decide, so a plain
   // auto-dismissing toast is both the right UX and sidesteps that whole
   // class of bug entirely. Safe to call directly, no setTimeout needed.
-  checkForPr(exerciseName, newSet);
+  if (!opts.quiet) checkForPr(exerciseName, newSet);
+  return true;
 }
 
 // ---------- log-time anomaly hint, PR celebration ---------- (moved to app-pr-anomaly.js, 2026-09-17)
